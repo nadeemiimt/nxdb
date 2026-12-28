@@ -10,6 +10,7 @@
   "scripts": {
     "build": "tsc",
     "demo": "tsx src/demo.ts",
+    "demo:web": "tsx src/web/server.ts",
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit"
