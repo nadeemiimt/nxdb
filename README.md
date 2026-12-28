@@ -82,3 +82,15 @@ On the page:
 4. Ask with the tool on: the linked memory is retired, the agent reads the live row, and the answer is the new plan, with the retirement reason
 
 Reset demo restores the monthly row and the original memories.
+
+After the plan is changed to annual, the live Postgres plan is annual, the tool-off memory still says monthly, and the tool-on memory is retired:
+
+![Plan changed to annual in Postgres](docs/screenshots/plan-changed-annual.png)
+
+With the tool off, the agent still answers from the old memory:
+
+![Tool off still answers monthly](docs/screenshots/tool-off-answer.png)
+
+With the tool on, the agent reads the live row and shows why the old memory was retired:
+
+![Tool on answers annual with the retirement reason](docs/screenshots/tool-on-answer.png)
