@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Rowtruth demo — support agent with the tool off and on</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header class="top">
+      <p class="eyebrow">Rowtruth demo</p>
+      <h1>Same customer. Two agents. One live row.</h1>
+      <p class="lede">
+        Change the subscription in Postgres outside any conversation. Ask the
+        support agent with Rowtruth off, then with it on. The live plan on this
+        page always comes from the database.
+      </p>
+    </header>
+
+    <main>
+      <section class="panel live" aria-labelledby="live-heading">
+        <div class="panel-head">
+          <h2 id="live-heading">Current plan in Postgres</h2>
+          <button type="button" id="reset" class="ghost">Reset demo</button>
+        </div>
+        <dl class="facts">
+          <div>
+            <dt>Customer</dt>
+            <dd id="customer">acme</dd>
+          </div>
+          <div>
+            <dt>Plan</dt>
+            <dd id="live-plan">—</dd>
+          </div>
+          <div>
+            <dt>Status</dt>
+            <dd id="live-status">—</dd>
+          </div>
+          <div>
+            <dt>Row updated</dt>
+            <dd id="live-updated">—</dd>
+          </div>
+        </dl>
+        <div class="plan-controls">
+          <p>Change the plan outside any conversation</p>
+          <div class="button-row">
+            <button type="button" data-plan="monthly" id="plan-monthly">
+              Set monthly
+            </button>
+            <button type="button" data-plan="annual" id="plan-annual">
+              Set annual
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel ask" aria-labelledby="ask-heading">
+        <h2 id="ask-heading">Ask the support agent</h2>
+        <form id="ask-form">
+          <label for="question">Question</label>
+          <textarea
+            id="question"
+            name="question"
+            rows="2"
+            maxlength="500"
+          >What plan is customer acme on?</textarea>
+          <fieldset>
+            <legend>How to answer</legend>
+            <label class="choice">
+              <input type="radio" name="mode" value="off" />
+              Tool off
+            </label>
+            <label class="choice">
+              <input type="radio" name="mode" value="on" />
+              Tool on
+            </label>
+            <label class="choice">
+              <input type="radio" name="mode" value="compare" checked />
+              Side by side
+            </label>
+          </fieldset>
+          <button type="submit" id="ask-submit">Ask</button>
+        </form>
+      </section>
+
+      <section class="answers" id="answers" hidden>
+        <article class="answer-card off" id="answer-off" hidden>
+          <p class="badge">Tool off</p>
+          <h2>Answers from old memory</h2>
+          <p class="answer-text" id="off-text"></p>
+          <p class="meta" id="off-meta"></p>
+        </article>
+        <article class="answer-card on" id="answer-on" hidden>
+          <p class="badge">Tool on</p>
+          <h2>Reads the live row</h2>
+          <p class="answer-text" id="on-text"></p>
+          <p class="meta" id="on-meta"></p>
+          <div class="reason" id="on-reason" hidden>
+            <h3>Retirement reason</h3>
+            <p id="on-reason-text"></p>
+          </div>
+        </article>
+      </section>
+
+      <section class="memory-grid">
+        <article class="panel">
+          <h2>Memory with the tool off</h2>
+          <p class="hint">
+            This store never hears about the row change, so the original plan
+            stays active.
+          </p>
+          <ul id="off-memories" class="memory-list"></ul>
+        </article>
+        <article class="panel">
+          <h2>Memory with the tool on</h2>
+          <p class="hint">
+            Rowtruth retires a memory when its linked subscriptions row changes,
+            and records why.
+          </p>
+          <ul id="on-memories" class="memory-list"></ul>
+          <div id="retirements"></div>
+        </article>
+      </section>
+    </main>
+
+    <p class="status" id="status" role="status"></p>
+    <script src="/app.js"></script>
+  </body>
+</html>

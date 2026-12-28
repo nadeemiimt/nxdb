@@ -1,0 +1,318 @@
+:root {
+  --ink: #1b2421;
+  --muted: #5c6b66;
+  --paper: #f4efe6;
+  --card: #fffdf8;
+  --line: #d9d0c1;
+  --live: #0f6b4c;
+  --stale: #9a3412;
+  --on: #134e4a;
+  --off: #7c2d12;
+  --accent: #c45c26;
+  --shadow: 0 12px 30px rgba(27, 36, 33, 0.08);
+  font-family: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  color: var(--ink);
+  background:
+    radial-gradient(circle at top left, #efe4d2 0, transparent 42%),
+    var(--paper);
+  min-height: 100vh;
+}
+
+.top,
+main,
+.status {
+  width: min(1080px, calc(100% - 32px));
+  margin: 0 auto;
+}
+
+.top {
+  padding: 40px 0 12px;
+}
+
+.eyebrow {
+  margin: 0 0 8px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  font-size: 0.78rem;
+  color: var(--accent);
+  font-family: "Avenir Next", "Segoe UI", sans-serif;
+}
+
+h1,
+h2,
+h3 {
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+h1 {
+  margin: 0 0 12px;
+  font-size: clamp(1.8rem, 4vw, 2.6rem);
+}
+
+.lede,
+.hint,
+.meta,
+.status,
+.facts dt,
+legend,
+label,
+button,
+.badge,
+.choice {
+  font-family: "Avenir Next", "Segoe UI", sans-serif;
+}
+
+.lede {
+  margin: 0;
+  max-width: 46rem;
+  color: var(--muted);
+  font-size: 1.05rem;
+}
+
+main {
+  display: grid;
+  gap: 18px;
+  padding-bottom: 48px;
+}
+
+.panel,
+.answer-card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  padding: 20px;
+  box-shadow: var(--shadow);
+}
+
+.panel-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: center;
+}
+
+h2 {
+  margin: 0 0 12px;
+  font-size: 1.2rem;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0 0 18px;
+}
+
+.facts div {
+  background: #f7f1e6;
+  border-radius: 12px;
+  padding: 12px;
+}
+
+.facts dt {
+  color: var(--muted);
+  font-size: 0.78rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.facts dd {
+  margin: 6px 0 0;
+  font-size: 1.15rem;
+}
+
+#live-plan {
+  color: var(--live);
+  font-weight: 700;
+  text-transform: capitalize;
+}
+
+.plan-controls p,
+.hint {
+  margin: 0 0 10px;
+  color: var(--muted);
+}
+
+.button-row,
+fieldset {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+button {
+  border: 0;
+  border-radius: 999px;
+  padding: 10px 16px;
+  background: var(--ink);
+  color: white;
+  cursor: pointer;
+  font-size: 0.95rem;
+}
+
+button.ghost {
+  background: transparent;
+  color: var(--ink);
+  border: 1px solid var(--line);
+}
+
+button:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+form {
+  display: grid;
+  gap: 12px;
+}
+
+textarea {
+  width: 100%;
+  resize: vertical;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px;
+  font: inherit;
+  background: #fff;
+}
+
+fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+
+legend {
+  margin-bottom: 8px;
+  color: var(--muted);
+}
+
+.choice {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  background: #f7f1e6;
+  border-radius: 999px;
+  padding: 8px 12px;
+}
+
+.answers,
+.memory-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 18px;
+}
+
+.answer-card.off {
+  border-top: 5px solid var(--off);
+}
+
+.answer-card.on {
+  border-top: 5px solid var(--on);
+}
+
+.badge {
+  margin: 0 0 8px;
+  font-size: 0.75rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.answer-card.off .badge {
+  color: var(--off);
+}
+
+.answer-card.on .badge {
+  color: var(--on);
+}
+
+.answer-text {
+  font-size: 1.35rem;
+  margin: 0 0 10px;
+}
+
+.answer-card.stale .answer-text {
+  color: var(--stale);
+}
+
+.answer-card.fresh .answer-text {
+  color: var(--live);
+}
+
+.meta {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.92rem;
+}
+
+.reason {
+  margin-top: 14px;
+  padding: 12px;
+  background: #eef6f3;
+  border-radius: 12px;
+}
+
+.reason h3 {
+  margin: 0 0 6px;
+  font-size: 0.95rem;
+}
+
+.reason p {
+  margin: 0;
+  font-family: "Avenir Next", "Segoe UI", sans-serif;
+  font-size: 0.92rem;
+}
+
+.memory-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.memory-list li {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 10px 12px;
+}
+
+.memory-list .status-pill {
+  display: inline-block;
+  margin-bottom: 6px;
+  font-family: "Avenir Next", "Segoe UI", sans-serif;
+  font-size: 0.75rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.memory-list .retired {
+  color: var(--stale);
+}
+
+.memory-list .active {
+  color: var(--live);
+}
+
+.status {
+  min-height: 1.4em;
+  color: var(--muted);
+  padding-bottom: 24px;
+}
+
+@media (max-width: 800px) {
+  .facts,
+  .answers,
+  .memory-grid {
+    grid-template-columns: 1fr;
+  }
+}

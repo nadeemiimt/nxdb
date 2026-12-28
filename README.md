@@ -63,3 +63,22 @@ subscriptions row 1 changed (plan monthly → annual) at 2026-12-28T16:00:00.000
 ```
 
 The live read is the backstop if the change stream has not retired the memory yet.
+
+## Web demo
+
+The browser demo shows the same customer with Rowtruth off and on.
+
+```bash
+npm run demo:web
+```
+
+Open [http://127.0.0.1:3847](http://127.0.0.1:3847). Set `PORT` to use a different port.
+
+On the page:
+
+1. Read the current plan from Postgres (starts as `monthly` for customer `acme`)
+2. Change the plan outside any conversation, for example monthly to annual
+3. Ask the support agent with the tool off: it answers from the old memory and can still say monthly
+4. Ask with the tool on: the linked memory is retired, the agent reads the live row, and the answer is the new plan, with the retirement reason
+
+Reset demo restores the monthly row and the original memories.
