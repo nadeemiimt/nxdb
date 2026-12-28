@@ -12,10 +12,11 @@ This first version uses:
 
 ## Requirements
 
-- Node.js 20 or newer
+- Node.js 20 or newer for the demo (`npm run demo` and `npm run demo:web`)
+- Node.js 22 or newer for `npm test` (Vitest 5 wants Node 22+)
 - A local Postgres database
 
-If Postgres is not installed, install it and create a database. On Ubuntu:
+### Ubuntu
 
 ```bash
 sudo apt-get update
@@ -25,6 +26,29 @@ sudo -u postgres psql -c "CREATE USER ubuntu WITH SUPERUSER PASSWORD 'ubuntu';"
 sudo -u postgres psql -c "CREATE DATABASE rowtruth OWNER ubuntu;"
 sudo -u postgres psql -c "CREATE DATABASE rowtruth_test OWNER ubuntu;"
 ```
+
+If the cluster is already installed, start it with `sudo pg_ctlcluster 16 main start`.
+
+### Mac
+
+Install Node and Postgres with Homebrew, then start Postgres:
+
+```bash
+brew install node@22 postgresql@16
+brew services start postgresql@16
+```
+
+Create the `ubuntu` user and the two databases. On a Mac, run these as your normal user if that user can already open `psql`:
+
+```bash
+psql postgres -c "CREATE USER ubuntu WITH SUPERUSER PASSWORD 'ubuntu';"
+psql postgres -c "CREATE DATABASE rowtruth OWNER ubuntu;"
+psql postgres -c "CREATE DATABASE rowtruth_test OWNER ubuntu;"
+```
+
+If `psql` is not on your `PATH`, use the Homebrew Postgres 16 binaries, for example `/opt/homebrew/opt/postgresql@16/bin/psql` on Apple Silicon or `/usr/local/opt/postgresql@16/bin/psql` on Intel.
+
+### Database URL
 
 Point Rowtruth at that database:
 
@@ -69,10 +93,21 @@ The live read is the backstop if the change stream has not retired the memory ye
 The browser demo shows the same customer with Rowtruth off and on.
 
 ```bash
+npm install
 npm run demo:web
 ```
 
-Open [http://127.0.0.1:3847](http://127.0.0.1:3847). Set `PORT` to use a different port.
+Open [http://127.0.0.1:3847](http://127.0.0.1:3847).
+
+If port 3847 is already taken, start the demo on 3850:
+
+```bash
+PORT=3850 npm run demo:web
+```
+
+Then open [http://127.0.0.1:3850](http://127.0.0.1:3850).
+
+If the browser shows JSON like `{"message":"Route GET:/ not found","error":"Not Found","statusCode":404}`, another app is listening on that port. Start Rowtruth on a free port with `PORT=3850` and open that URL.
 
 On the page:
 
