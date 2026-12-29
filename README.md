@@ -268,6 +268,8 @@ When a fact retires, Rowtruth can call `onRetirement` or POST a narrow notice wi
 
 How the library is structured, how adapters retire memories, and how to add the next feature without breaking the live-read rule: [docs/agent-development.md](docs/agent-development.md).
 
+A plain-language explanation of each feature is in [public/features.html](public/features.html). When the web demo is running, open [http://127.0.0.1:3847/features.html](http://127.0.0.1:3847/features.html).
+
 ## Web demo
 
 The browser demo shows the same customer with Rowtruth off and on. A database picker switches among Postgres, MongoDB, SQL Server, and Cassandra. The Behind the scenes panel animates the write, the stored record, the change notice or poll, and the memory retirement. The Agent tools panel lets a person save a fact, look up live facts, check freshness, write a row and read the receipt, and keep a two-row memory when only one row changes.
@@ -279,7 +281,7 @@ npm install
 npm run demo:web
 ```
 
-Open [http://127.0.0.1:3847](http://127.0.0.1:3847).
+Open [http://127.0.0.1:3847](http://127.0.0.1:3847). The feature notes are at [http://127.0.0.1:3847/features.html](http://127.0.0.1:3847/features.html).
 
 If port 3847 is already taken, start the demo on 3850:
 

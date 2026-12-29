@@ -1,0 +1,422 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Rowtruth features — what each piece does</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header class="top">
+      <p class="eyebrow">Rowtruth features</p>
+      <h1>Thirteen features, in plain language.</h1>
+      <p class="lede">
+        Rowtruth keeps an agent’s memory true to the database row it came from.
+        This page explains each feature that landed: what it does, why it
+        exists, how an app or agent uses it, and what it does not do.
+        <a href="/">Back to the demo</a>
+      </p>
+      <nav class="feature-nav" aria-label="Feature list">
+        <a href="#durable-memory">1. Durable memory</a>
+        <a href="#source-on-links">2. Source on every link</a>
+        <a href="#several-sources">3. Several sources</a>
+        <a href="#declared-tables">4. Declared tables</a>
+        <a href="#live-read-rls">5. Live reads and RLS</a>
+        <a href="#freshness">6. Freshness</a>
+        <a href="#http-api">7. HTTP API</a>
+        <a href="#operator-view">8. Operator view</a>
+        <a href="#migrations">9. Migrations</a>
+        <a href="#listen">10. LISTEN and pooling</a>
+        <a href="#retirement-notice">11. Retirement notice</a>
+        <a href="#tenant-scope">12. Tenant scope</a>
+        <a href="#supabase-source">13. Supabase source</a>
+      </nav>
+    </header>
+
+    <main>
+      <section class="panel feature" id="durable-memory" aria-labelledby="durable-memory-heading">
+        <h2 id="durable-memory-heading">1. Durable memory store and retirement log</h2>
+        <h3>What it does</h3>
+        <p>
+          Rowtruth can keep facts, the rows those facts depend on, retirement
+          records, and the last live read in a Postgres database the customer
+          already runs. After a restart, those memories come back. The source
+          rows themselves stay in their home database.
+        </p>
+        <h3>Why it exists</h3>
+        <p>
+          An in-process memory disappears when the app restarts. Agents then
+          forget both the fact and the reason it was retired. A durable log
+          keeps that history without turning Rowtruth into a second copy of
+          the customer’s tables.
+        </p>
+        <h3>How an app or agent uses it</h3>
+        <p>
+          Pass a Postgres pool as the memory store when you create Rowtruth.
+          Save facts as usual. After a restart, migrate and load the log, then
+          look up the same records. The demo stores this log in the local
+          Postgres database.
+        </p>
+        <h3>What it does not do</h3>
+        <p>
+          It does not copy subscription rows, invoices, or other source records
+          into the memory tables. It does not host a database for you. If no
+          memory pool is given, memories stay in process.
+        </p>
+      </section>
+
+      <section class="panel feature" id="source-on-links" aria-labelledby="source-on-links-heading">
+        <h2 id="source-on-links-heading">2. Source name on every record link</h2>
+        <h3>What it does</h3>
+        <p>
+          Every saved link names three things: the source, the table or
+          collection, and the row id. A fact about Postgres row 1 is not the
+          same fact as MongoDB row 1.
+        </p>
+        <h3>Why it exists</h3>
+        <p>
+          Row ids repeat across databases. Without the source name, a change
+          in one database could retire a fact that belonged to another.
+        </p>
+        <h3>How an app or agent uses it</h3>
+        <p>
+          When you save or look up a fact, pass
+          <code>{ source, table, rowId }</code>. If Rowtruth has only one
+          source, you may omit <code>source</code> and it uses that default.
+          The stored link still names the source.
+        </p>
+        <h3>What it does not do</h3>
+        <p>
+          It does not guess which database a row came from. It does not join
+          rows across databases or invent a shared customer id.
+        </p>
+      </section>
+
+      <section class="panel feature" id="several-sources" aria-labelledby="several-sources-heading">
+        <h2 id="several-sources-heading">3. One memory watches several sources</h2>
+        <h3>What it does</h3>
+        <p>
+          One Rowtruth instance can watch Postgres, MongoDB, SQL Server, and
+          Cassandra at the same time. A memory may hold several facts, each
+          tied to a row on a different source. A change retires only the facts
+          tied to the row that changed.
+        </p>
+        <h3>Why it exists</h3>
+        <p>
+          Real apps often keep billing in one database and profiles in
+          another. An agent still needs one memory that stays honest when only
+          one of those rows changes.
+        </p>
+        <h3>How an app or agent uses it</h3>
+        <p>
+          Create Rowtruth with a list of sources. Save one fact per source, or
+          one fact that depends on several rows. Look up those records after a
+          change. In the demo, “Save a fact per source” then “Change Postgres
+          acme to annual” retires only the Postgres fact.
+        </p>
+        <h3>What it does not do</h3>
+        <p>
+          It does not run a federated query across databases. It does not copy
+          MongoDB, SQL Server, or Cassandra data into Postgres. Each adapter
+          still talks to its own database.
+        </p>
+      </section>
+
+      <section class="panel feature" id="declared-tables" aria-labelledby="declared-tables-heading">
+        <h2 id="declared-tables-heading">4. Declared tables only</h2>
+        <h3>What it does</h3>
+        <p>
+          Rowtruth watches and reads only the tables or collections the app
+          declares. <code>subscriptions</code> is declared by default. Any
+          other table must be declared before a fact can link to it.
+        </p>
+        <h3>Why it exists</h3>
+        <p>
+          Guessed links retire the wrong memories. Watching every table would
+          also pull in data the agent was never meant to depend on.
+        </p>
+        <h3>How an app or agent uses it</h3>
+        <p>
+          Call <code>declareTable</code> for each extra table or collection,
+          then save facts that name that table and row id. Reads and writes
+          for an undeclared table fail with a clear error.
+        </p>
+        <h3>What it does not do</h3>
+        <p>
+          It does not scan the schema and decide which tables matter. It does
+          not become a table editor or a generic admin UI.
+        </p>
+      </section>
+
+      <section class="panel feature" id="live-read-rls" aria-labelledby="live-read-rls-heading">
+        <h2 id="live-read-rls-heading">5. Live reads with the app’s credentials and RLS</h2>
+        <h3>What it does</h3>
+        <p>
+          Before an answer, lookup, or freshness check, Rowtruth reads the
+          live row with the credentials the app supplies. For Postgres,
+          including a Supabase project, that read can set a role and JWT
+          claims so row-level security applies.
+        </p>
+        <h3>Why it exists</h3>
+        <p>
+          Memory can lag. The live row is the backstop. The read must also
+          honor the same access rules the app already uses, or the agent could
+          see a row the user is not allowed to see.
+        </p>
+        <h3>How an app or agent uses it</h3>
+        <p>
+          Give the Postgres adapter the app’s connection and, when needed, the
+          role and JWT claims for that request. Then call lookup, freshness,
+          or ask the support agent. The answer names a plan only from the live
+          row.
+        </p>
+        <h3>What it does not do</h3>
+        <p>
+          It does not add login, OAuth, MFA, or SSO. It does not invent a
+          second permission system. MongoDB, SQL Server, and Cassandra use
+          the credentials those adapters are given; they do not inherit
+          Postgres RLS.
+        </p>
+      </section>
+
+      <section class="panel feature" id="freshness" aria-labelledby="freshness-heading">
+        <h2 id="freshness-heading">6. Freshness names source, read time, and lag</h2>
+        <h3>What it does</h3>
+        <p>
+          A freshness check re-reads the linked rows and reports whether each
+          one changed. The result names the source, when the row was read, and
+          whether that source’s change feed can lag. The live value still
+          wins.
+        </p>
+        <h3>Why it exists</h3>
+        <p>
+          Postgres can notify quickly. SQL Server and Cassandra poll. An agent
+          needs to know which source it just read and whether a quiet feed
+          might still be behind the live row.
+        </p>
+        <h3>How an app or agent uses it</h3>
+        <p>
+          Call <code>checkFreshness</code> before trusting a saved fact. If
+          the snapshot no longer matches the live row, Rowtruth retires the
+          fact and records why, even if the change feed has not delivered the
+          event yet.
+        </p>
+        <h3>What it does not do</h3>
+        <p>
+          It does not hide a lagging feed behind a fake instant notice. It
+          does not treat an old memory as current just because the feed has
+          not spoken yet.
+        </p>
+      </section>
+
+      <section class="panel feature" id="http-api" aria-labelledby="http-api-heading">
+        <h2 id="http-api-heading">7. Small HTTP API for the six agent calls</h2>
+        <h3>What it does</h3>
+        <p>
+          The same six agent calls are available over HTTP:
+          <code>saveFact</code>, <code>saveFacts</code>,
+          <code>lookupFacts</code>, <code>explainRetirement</code>,
+          <code>checkFreshness</code>, and <code>writeRecord</code>. They live
+          under <code>/v1</code>.
+        </p>
+        <h3>Why it exists</h3>
+        <p>
+          Some agents run in another process or language. They still need the
+          same memory calls, without a generated REST API over every source
+          table.
+        </p>
+        <h3>How an app or agent uses it</h3>
+        <p>
+          POST JSON to those paths with the fact text and record links. The
+          demo serves this API on the same port as the web page. Lookup and
+          freshness still read the live row.
+        </p>
+        <h3>What it does not do</h3>
+        <p>
+          It does not auto-generate REST or GraphQL over source tables. It
+          does not expose a table editor. It does not replace the in-process
+          library for apps that can call Rowtruth directly.
+        </p>
+      </section>
+
+      <section class="panel feature" id="operator-view" aria-labelledby="operator-view-heading">
+        <h2 id="operator-view-heading">8. Operator view</h2>
+        <h3>What it does</h3>
+        <p>
+          The operator view lists facts, declared links, retirements, and the
+          last live read for each source. The demo page and
+          <code>GET /v1/operator</code> both show it.
+        </p>
+        <h3>Why it exists</h3>
+        <p>
+          When an answer looks wrong, an operator needs to see which fact is
+          still active, which row it is tied to, why a fact retired, and what
+          the last live read returned.
+        </p>
+        <h3>How an app or agent uses it</h3>
+        <p>
+          Call <code>operatorView</code> on Rowtruth, or open the operator
+          panel in the demo and refresh it. Use it to inspect memory, not to
+          edit source rows.
+        </p>
+        <h3>What it does not do</h3>
+        <p>
+          It is not a table editor. It does not let a person rewrite
+          subscriptions from this view. It does not replace lookup or the
+          live read.
+        </p>
+      </section>
+
+      <section class="panel feature" id="migrations" aria-labelledby="migrations-heading">
+        <h2 id="migrations-heading">9. Versioned migrations for Rowtruth tables only</h2>
+        <h3>What it does</h3>
+        <p>
+          Rowtruth applies numbered SQL migrations for its own tables: facts,
+          links, retirements, last reads, and the migration history. Customer
+          source tables are left alone.
+        </p>
+        <h3>Why it exists</h3>
+        <p>
+          A durable memory log needs a stable schema. The customer’s
+          subscription table, invoice table, and other source tables belong to
+          the customer’s own migrations.
+        </p>
+        <h3>How an app or agent uses it</h3>
+        <p>
+          Call migrate when the app starts. Rowtruth records which versions
+          have already been applied and runs only the missing ones.
+        </p>
+        <h3>What it does not do</h3>
+        <p>
+          It does not migrate MongoDB, SQL Server, or Cassandra source data
+          into Postgres. It does not rewrite the customer’s application
+          schema.
+        </p>
+      </section>
+
+      <section class="panel feature" id="listen" aria-labelledby="listen-heading">
+        <h2 id="listen-heading">10. Pooling-safe Postgres LISTEN</h2>
+        <h3>What it does</h3>
+        <p>
+          Reads and writes can use a pooled Postgres URL. LISTEN, which waits
+          for change notices, uses a session or direct URL. If the main URL
+          points at a transaction pooler such as port 6543, the app must pass
+          a separate listen URL.
+        </p>
+        <h3>Why it exists</h3>
+        <p>
+          A transaction pooler does not keep one client on one server session,
+          so LISTEN cannot ride that connection. Mixing the two without a
+          check would silently miss change notices.
+        </p>
+        <h3>How an app or agent uses it</h3>
+        <p>
+          Pass <code>connectionString</code> for pooled reads and writes, and
+          <code>listenConnectionString</code> for LISTEN. If LISTEN is pointed
+          at a transaction pooler and no session URL is given, Rowtruth
+          refuses to start watching that way.
+        </p>
+        <h3>What it does not do</h3>
+        <p>
+          It does not make a transaction pooler carry LISTEN. Live reads still
+          work through the pool. The live read remains the backstop if a
+          notice is missed.
+        </p>
+      </section>
+
+      <section class="panel feature" id="retirement-notice" aria-labelledby="retirement-notice-heading">
+        <h2 id="retirement-notice-heading">11. Narrow retirement notice</h2>
+        <h3>What it does</h3>
+        <p>
+          When a fact retires, Rowtruth can call a callback or POST a small
+          notice. The notice names the fact id, the source, the table, the
+          row id, the reason, and the time.
+        </p>
+        <h3>Why it exists</h3>
+        <p>
+          An app may need to drop a cached answer, write an audit line, or
+          wake another worker. It should not receive the whole memory store
+          or a copy of the source row.
+        </p>
+        <h3>How an app or agent uses it</h3>
+        <p>
+          Pass <code>onRetirement</code> or a webhook URL when you create
+          Rowtruth. Handle the notice in the app. Then look up the live row
+          if you need the new value.
+        </p>
+        <h3>What it does not do</h3>
+        <p>
+          It does not send the full source record. It does not retry forever
+          or become a general event bus. The agent still live-reads before it
+          answers.
+        </p>
+      </section>
+
+      <section class="panel feature" id="tenant-scope" aria-labelledby="tenant-scope-heading">
+        <h2 id="tenant-scope-heading">12. Tenant or user scope, with no login</h2>
+        <h3>What it does</h3>
+        <p>
+          The host app can set a tenant id, a user id, or both. Facts saved
+          under one scope stay hidden from another scope.
+        </p>
+        <h3>Why it exists</h3>
+        <p>
+          One Rowtruth process may serve more than one customer or agent.
+          Memories must not leak across those boundaries.
+        </p>
+        <h3>How an app or agent uses it</h3>
+        <p>
+          Pass <code>scope: { tenantId, userId }</code> when you create
+          Rowtruth, or set the scope later. The HTTP API can also take that
+          scope on a request. The app decides who the tenant and user are.
+        </p>
+        <h3>What it does not do</h3>
+        <p>
+          Rowtruth does not add login, OAuth, MFA, or SSO. It does not check
+          passwords or issue tokens. Scope is a label the host app supplies.
+        </p>
+      </section>
+
+      <section class="panel feature" id="supabase-source" aria-labelledby="supabase-source-heading">
+        <h2 id="supabase-source-heading">13. Supabase as one Postgres source</h2>
+        <h3>What it does</h3>
+        <p>
+          A Supabase project is treated as one Postgres source among others.
+          Live reads can honor that project’s RLS. Optional Realtime or a
+          webhook can wake Rowtruth when a row changes. The live read remains
+          the backstop.
+        </p>
+        <h3>Why it exists</h3>
+        <p>
+          Many apps already keep Postgres in Supabase. Rowtruth should watch
+          that database the same way it watches any other Postgres source,
+          without pretending Supabase can replace MongoDB, SQL Server, or
+          Cassandra.
+        </p>
+        <h3>How an app or agent uses it</h3>
+        <p>
+          Point the Postgres adapter at the Supabase database URL the app
+          already uses. Supply the role or JWT claims for RLS. If you want a
+          faster wake-up, turn on Realtime or POST <code>/v1/wakeup</code>.
+          Then save, look up, and answer as usual.
+        </p>
+        <h3>What it does not do</h3>
+        <p>
+          It does not route other databases through Supabase. It does not
+          host the project. Realtime is optional. If Realtime is down, the
+          next live read still returns the current row. This environment has
+          no live Supabase project, so Realtime against a hosted project was
+          not exercised here.
+        </p>
+      </section>
+    </main>
+
+    <p class="status">
+      <a href="/">Open the demo</a>
+      ·
+      These notes describe the library as it is. Source rows stay in the
+      database the customer already runs.
+    </p>
+  </body>
+</html>
