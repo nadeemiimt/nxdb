@@ -201,7 +201,7 @@ If port 3847 is already taken, start the demo on 3850:
 PORT=3850 npm run demo:web
 ```
 
-Then open [http://127.0.0.1:3850](http://127.0.0.1:3850).
+Wait until the terminal prints `Rowtruth demo: http://127.0.0.1:3850`, then open [http://127.0.0.1:3850](http://127.0.0.1:3850). The default remains 3847 when `PORT` is unset.
 
 If the browser shows JSON like `{"message":"Route GET:/ not found","error":"Not Found","statusCode":404}`, another app is listening on that port. Start Rowtruth on a free port with `PORT=3850` and open that URL.
 

@@ -55,6 +55,8 @@ export class SqlServerAdapter implements DatabaseAdapter {
     const master = new sql.ConnectionPool({
       ...this.config,
       database: "master",
+      connectionTimeout: 2000,
+      requestTimeout: 2000,
     });
     try {
       await master.connect();

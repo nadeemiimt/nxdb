@@ -69,12 +69,18 @@ export class MongoAdapter implements DatabaseAdapter {
   }
 
   async ping(): Promise<boolean> {
+    const client = new MongoClient(this.url, {
+      serverSelectionTimeoutMS: 1500,
+      connectTimeoutMS: 1500,
+    });
     try {
-      const client = await this.connect();
+      await client.connect();
       await client.db(this.dbName).command({ ping: 1 });
       return true;
     } catch {
       return false;
+    } finally {
+      await client.close().catch(() => undefined);
     }
   }
 

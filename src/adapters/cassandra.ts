@@ -452,6 +452,7 @@ export class CassandraAdapter implements DatabaseAdapter {
       this.client = new Client({
         contactPoints: this.contactPoints,
         localDataCenter: this.localDataCenter,
+        socketOptions: { connectTimeout: 2000 },
       });
       await this.client.connect();
     }
