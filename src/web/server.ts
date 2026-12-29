@@ -4,7 +4,7 @@ import { extname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDemoDatabase } from "../demo-backend.js";
 import { DemoHub } from "../demo-hub.js";
-import { isDemoPlan } from "../demo-session.js";
+import { isDemoCustomer, isDemoPlan } from "../demo-session.js";
 import { createPool, databaseUrl } from "../db.js";
 
 const PORT = readPort(process.env.PORT);
@@ -81,11 +81,77 @@ async function handle(
     if (req.method === "POST" && url.pathname === "/api/plan") {
       const body = await readJson(req);
       const plan = typeof body.plan === "string" ? body.plan : "";
+      const customer =
+        typeof body.customer === "string" ? body.customer.trim().toLowerCase() : "acme";
       if (!isDemoPlan(plan.trim().toLowerCase())) {
         sendJson(res, 400, { error: "Plan must be monthly or annual." });
         return;
       }
-      sendJson(res, 200, await hub.changePlan(plan));
+      if (!isDemoCustomer(customer)) {
+        sendJson(res, 400, { error: "Customer must be acme or beta." });
+        return;
+      }
+      sendJson(res, 200, await hub.changePlan(plan, customer));
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/fact") {
+      const body = await readJson(req);
+      const text = typeof body.text === "string" ? body.text : "";
+      const customers = readCustomers(body.customers);
+      if (!customers) {
+        sendJson(res, 400, { error: "customers must be acme, beta, or both." });
+        return;
+      }
+      if (text.length > 500) {
+        sendJson(res, 400, { error: "Fact text is too long." });
+        return;
+      }
+      sendJson(res, 200, await hub.saveFact(text, customers));
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/fact/multi") {
+      sendJson(res, 200, await hub.saveTwoRowMemory());
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/lookup") {
+      const body = await readJson(req);
+      const customers = readCustomers(body.customers);
+      if (!customers) {
+        sendJson(res, 400, { error: "customers must be acme, beta, or both." });
+        return;
+      }
+      sendJson(res, 200, await hub.lookupFacts(customers));
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/freshness") {
+      const body = await readJson(req);
+      const customers = readCustomers(body.customers);
+      if (!customers) {
+        sendJson(res, 400, { error: "customers must be acme, beta, or both." });
+        return;
+      }
+      sendJson(res, 200, await hub.checkFreshness(customers));
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/write") {
+      const body = await readJson(req);
+      const plan = typeof body.plan === "string" ? body.plan : "";
+      const customer =
+        typeof body.customer === "string" ? body.customer.trim().toLowerCase() : "";
+      if (!isDemoPlan(plan.trim().toLowerCase())) {
+        sendJson(res, 400, { error: "Plan must be monthly or annual." });
+        return;
+      }
+      if (!isDemoCustomer(customer)) {
+        sendJson(res, 400, { error: "Customer must be acme or beta." });
+        return;
+      }
+      sendJson(res, 200, await hub.writePlan(customer, plan));
       return;
     }
 
@@ -161,6 +227,24 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> 
     throw new Error("JSON object required.");
   }
   return parsed as Record<string, unknown>;
+}
+
+function readCustomers(value: unknown): string[] | null {
+  const raw = Array.isArray(value)
+    ? value
+    : typeof value === "string"
+      ? [value]
+      : ["acme"];
+  const customers = raw
+    .filter((entry): entry is string => typeof entry === "string")
+    .map((entry) => entry.trim().toLowerCase());
+  if (
+    customers.length === 0 ||
+    customers.some((customer) => !isDemoCustomer(customer))
+  ) {
+    return null;
+  }
+  return [...new Set(customers)];
 }
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {

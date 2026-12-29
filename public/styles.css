@@ -111,7 +111,7 @@ h2 {
 
 .facts {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 12px;
   margin: 0 0 18px;
 }
@@ -134,10 +134,45 @@ h2 {
   font-size: 1.15rem;
 }
 
-#live-plan {
+#live-plan,
+#beta-plan {
   color: var(--live);
   font-weight: 700;
   text-transform: capitalize;
+}
+
+.tool-block {
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+  margin-top: 16px;
+}
+
+.tool-block h3,
+.agent-tools h3 {
+  margin: 0 0 10px;
+  font-size: 1rem;
+}
+
+.agent-result {
+  margin-top: 18px;
+  padding: 14px;
+  background: #eef6f3;
+  border-radius: 12px;
+}
+
+.agent-result h3 {
+  margin: 0 0 8px;
+}
+
+.agent-result p,
+.agent-result li {
+  font-family: "Avenir Next", "Segoe UI", sans-serif;
+  font-size: 0.95rem;
+}
+
+.agent-result ul {
+  margin: 8px 0 0;
+  padding-left: 18px;
 }
 
 .plan-controls p,

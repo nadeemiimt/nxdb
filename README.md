@@ -243,7 +243,7 @@ How the library is structured, how adapters retire memories, and how to add the 
 
 ## Web demo
 
-The browser demo shows the same customer with Rowtruth off and on. A database picker switches among Postgres, MongoDB, SQL Server, and Cassandra. The Behind the scenes panel animates the write, the stored record, the change notice or poll, and the memory retirement.
+The browser demo shows the same customer with Rowtruth off and on. A database picker switches among Postgres, MongoDB, SQL Server, and Cassandra. The Behind the scenes panel animates the write, the stored record, the change notice or poll, and the memory retirement. The Agent tools panel lets a person save a fact, look up live facts, check freshness, write a row and read the receipt, and keep a two-row memory when only one row changes.
 
 Start the databases you want to try. Postgres is the default. MongoDB change streams need a replica set; a standalone `mongod` uses the poll fallback. SQL Server uses Change Tracking. Cassandra uses the change log plus a live-row poll.
 
@@ -275,13 +275,17 @@ On the page:
 
 1. Choose Postgres, MongoDB, SQL Server, or Cassandra
 2. If that database is not running, the page says so and does not invent a plan or an answer
-3. Read the current plan (starts as `monthly` for customer `acme`)
-4. Change the plan outside any conversation, for example monthly to annual
+3. Read the current plan (starts as `monthly` for customers `acme` and `beta`)
+4. Change a plan outside any conversation, for example acme monthly to annual
 5. Watch Behind the scenes: the write, the stored record, the change event or poll, and the memory retirement
 6. Ask the support agent with the tool off: it answers from the old memory and can still say monthly
 7. Ask with the tool on: the linked memory is retired, the agent reads the live record, and the answer is the new plan, with the retirement reason
+8. In Agent tools, save a fact linked to acme, beta, or both, then look up live facts for those rows
+9. Check freshness before trusting a fact: the page shows whether the linked row changed, the live plan, and the retirement reason
+10. Write a row through Rowtruth and read the receipt: the new plan plus the memories that write retired
+11. Save a two-row memory, change only acme, then look up both: acme’s fact is retired and beta’s fact stays live
 
-Reset demo restores the monthly record and the original memories for the selected database.
+Reset demo restores the monthly records and the original memories for the selected database.
 
 After the plan is changed to annual, the live Postgres plan is annual, the tool-off memory still says monthly, and the tool-on memory is retired:
 
@@ -294,3 +298,25 @@ With the tool off, the agent still answers from the old memory:
 With the tool on, the agent reads the live row and shows why the old memory was retired:
 
 ![Tool on answers annual with the retirement reason](docs/screenshots/tool-on-answer.png)
+
+Agent tools on the same page:
+
+Saving a fact linked to acme:
+
+![Saved fact linked to acme](docs/screenshots/agent-save-fact.png)
+
+Looking up live facts for acme, including the live row:
+
+![Live fact lookup for acme](docs/screenshots/agent-lookup.png)
+
+Writing acme to annual through Rowtruth returns the new plan and the retired memories:
+
+![Write receipt with retired memories](docs/screenshots/agent-write-receipt.png)
+
+A freshness check after that write shows the row changed, the live annual plan, and the retirement reason:
+
+![Freshness check after the plan change](docs/screenshots/agent-freshness.png)
+
+After a two-row memory, changing only acme retires acme’s fact and leaves beta’s fact live:
+
+![Two-row memory after only acme changed](docs/screenshots/agent-multi-record.png)

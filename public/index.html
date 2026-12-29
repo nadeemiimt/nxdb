@@ -12,9 +12,10 @@
       <p class="eyebrow">Rowtruth demo</p>
       <h1>Same customer. Two agents. One live record.</h1>
       <p class="lede">
-        Pick a database, change the subscription outside any conversation, then
-        ask the support agent with Rowtruth off and on. The live plan on this
-        page always comes from the selected database.
+        Pick a database, change a subscription outside any conversation, then
+        ask the support agent with Rowtruth off and on. The agent tools below
+        save a fact, look up live facts, check freshness, write a row with a
+        receipt, and keep a two-row memory honest when only one row changes.
       </p>
     </header>
 
@@ -55,18 +56,94 @@
             <dt>Record updated</dt>
             <dd id="live-updated">—</dd>
           </div>
+          <div>
+            <dt>Beta plan</dt>
+            <dd id="beta-plan">—</dd>
+          </div>
         </dl>
         <div class="plan-controls">
-          <p>Change the plan outside any conversation</p>
+          <p>Change a plan outside any conversation</p>
           <div class="button-row">
-            <button type="button" data-plan="monthly" id="plan-monthly">
-              Set monthly
+            <button type="button" data-plan="monthly" data-customer="acme" id="plan-monthly">
+              Acme monthly
             </button>
-            <button type="button" data-plan="annual" id="plan-annual">
-              Set annual
+            <button type="button" data-plan="annual" data-customer="acme" id="plan-annual">
+              Acme annual
+            </button>
+            <button type="button" data-plan="monthly" data-customer="beta" id="beta-monthly">
+              Beta monthly
+            </button>
+            <button type="button" data-plan="annual" data-customer="beta" id="beta-annual">
+              Beta annual
             </button>
           </div>
         </div>
+      </section>
+
+      <section class="panel agent-tools" aria-labelledby="agent-heading">
+        <h2 id="agent-heading">Agent tools</h2>
+        <p class="hint">
+          These buttons call the same Rowtruth APIs an agent uses. Every lookup
+          and freshness check reads the live row.
+        </p>
+
+        <div class="tool-block">
+          <h3>Save a fact</h3>
+          <label for="fact-text">Fact</label>
+          <textarea id="fact-text" rows="2" maxlength="500">Customer acme is on the monthly plan</textarea>
+          <fieldset>
+            <legend>Link the fact to</legend>
+            <label class="choice"><input type="checkbox" name="fact-customer" value="acme" checked /> acme</label>
+            <label class="choice"><input type="checkbox" name="fact-customer" value="beta" /> beta</label>
+          </fieldset>
+          <button type="button" id="save-fact">Save fact</button>
+        </div>
+
+        <div class="tool-block">
+          <h3>Look up live facts</h3>
+          <div class="button-row">
+            <button type="button" data-lookup="acme">Look up acme</button>
+            <button type="button" data-lookup="beta">Look up beta</button>
+            <button type="button" data-lookup="both">Look up both</button>
+          </div>
+        </div>
+
+        <div class="tool-block">
+          <h3>Check freshness</h3>
+          <div class="button-row">
+            <button type="button" data-freshness="acme">Check acme</button>
+            <button type="button" data-freshness="beta">Check beta</button>
+            <button type="button" data-freshness="both">Check both</button>
+          </div>
+        </div>
+
+        <div class="tool-block">
+          <h3>Write a row and read the receipt</h3>
+          <div class="button-row">
+            <button type="button" data-write-customer="acme" data-write-plan="annual">Write acme annual</button>
+            <button type="button" data-write-customer="beta" data-write-plan="annual">Write beta annual</button>
+            <button type="button" data-write-customer="acme" data-write-plan="monthly">Write acme monthly</button>
+            <button type="button" data-write-customer="beta" data-write-plan="monthly">Write beta monthly</button>
+          </div>
+        </div>
+
+        <div class="tool-block">
+          <h3>Two-row memory</h3>
+          <p class="hint">
+            Save one memory with a fact for acme and a fact for beta. Change
+            only acme. Lookup should retire acme’s fact and leave beta’s fact live.
+          </p>
+          <button type="button" id="save-multi">Save two-row memory</button>
+        </div>
+
+        <div id="agent-result" class="agent-result" hidden>
+          <h3 id="agent-result-title">Result</h3>
+          <div id="agent-result-body"></div>
+        </div>
+
+        <h3>Saved facts</h3>
+        <ul id="agent-facts" class="memory-list"></ul>
+      </section>
       </section>
 
       <section class="panel pipeline" aria-labelledby="pipeline-heading">
