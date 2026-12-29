@@ -1,4 +1,4 @@
-import type { RowChange, SubscriptionRow } from "../types.js";
+import type { RecordPatch, RowChange, SubscriptionRow } from "../types.js";
 
 export type AdapterKind = "postgres" | "mongodb" | "sqlserver" | "cassandra";
 
@@ -28,6 +28,16 @@ export interface DatabaseAdapter {
 
   /** Read the live record by table/collection and row id. */
   readRecord(table: string, rowId: string): Promise<SubscriptionRow | null>;
+
+  /**
+   * Update a live record through the adapter. Rowtruth uses this for writes
+   * that return a receipt. Change detection still depends on the adapter feed.
+   */
+  updateRecord(
+    table: string,
+    rowId: string,
+    patch: RecordPatch,
+  ): Promise<SubscriptionRow>;
 
   /** Lookup used by the existing customer demo and support agent. */
   readSubscriptionByCustomer(

@@ -182,6 +182,65 @@ subscriptions row 1 changed (plan monthly → annual) at 2026-12-28T16:00:00.000
 
 The live read is the backstop if the change stream has not retired the memory yet.
 
+## Agent calls
+
+An agent uses `AgentMemoryTool`. Every lookup, freshness check, and answer still reads the live row. A retired fact is never treated as current.
+
+```ts
+import { AgentMemoryTool, Rowtruth } from "./src/index.js";
+
+const rowtruth = new Rowtruth({ pool, connectionString });
+await rowtruth.migrate();
+await rowtruth.startWatching();
+const tool = new AgentMemoryTool(rowtruth);
+
+// 1. Save a fact linked to a record
+const saved = await tool.saveFact("Customer acme is on the monthly plan", {
+  table: "subscriptions",
+  rowId: "1",
+});
+
+// 2. Look up live facts for that record
+const lookup = await tool.lookupFacts({ table: "subscriptions", rowId: "1" });
+// lookup.liveFacts, lookup.retiredFacts, lookup.records[0].row
+
+// 3. See why an old fact was retired
+const why = tool.explainRetirement(saved.facts[0].id);
+// why.reason, why.retiredAt, why.rowId
+
+// 4. Before answering, ask whether the linked row changed
+const freshness = await tool.checkFreshness({
+  table: "subscriptions",
+  rowId: "1",
+});
+// freshness.changed, freshness.records[0].live, freshness.records[0].retirementReasons
+
+// 5. Write a row through the library and keep the receipt
+const receipt = await tool.writeRecord("subscriptions", "1", { plan: "annual" });
+// receipt.row.plan === "annual"
+// receipt.retiredMemories lists the facts this write retired
+
+// 6. One memory can depend on several rows
+await tool.saveFacts([
+  {
+    text: "Customer acme is on the monthly plan",
+    records: { table: "subscriptions", rowId: "1" },
+  },
+  {
+    text: "Customer beta is on the monthly plan",
+    records: { table: "subscriptions", rowId: "2" },
+  },
+]);
+```
+
+`saveFact` also accepts several records when one fact depends on all of them. A change to one of those rows retires that fact. `saveFacts` stores several facts in one memory; a change to one row retires only the facts tied to that row.
+
+`checkFreshness` and `lookupFacts` accept one record or a list. The live read is still the backstop if a change feed has not retired the fact yet.
+
+The same calls work with the MongoDB, SQL Server, and Cassandra adapters. Pass that adapter into `Rowtruth` instead of a Postgres pool.
+
+How the library is structured, how adapters retire memories, and how to add the next feature without breaking the live-read rule: [docs/agent-development.md](docs/agent-development.md).
+
 ## Web demo
 
 The browser demo shows the same customer with Rowtruth off and on. A database picker switches among Postgres, MongoDB, SQL Server, and Cassandra. The Behind the scenes panel animates the write, the stored record, the change notice or poll, and the memory retirement.

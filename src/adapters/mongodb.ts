@@ -6,7 +6,7 @@ import {
   type Db,
   type Document,
 } from "mongodb";
-import type { RowChange, SubscriptionRow } from "../types.js";
+import type { RecordPatch, RowChange, SubscriptionRow } from "../types.js";
 import { ChangeBuffer, startInterval } from "./change-buffer.js";
 import {
   mapSubscriptionFields,
@@ -116,6 +116,35 @@ export class MongoAdapter implements DatabaseAdapter {
     }
     const doc = await (await this.subscriptions()).findOne({ id: rowId });
     return doc ? mapDoc(doc) : null;
+  }
+
+  async updateRecord(
+    table: string,
+    rowId: string,
+    patch: RecordPatch,
+  ): Promise<SubscriptionRow> {
+    if (table !== "subscriptions") {
+      throw new Error(`MongoDB adapter writes subscriptions, not ${table}`);
+    }
+    if (patch.plan == null && patch.status == null) {
+      throw new Error("A record update needs a plan or status");
+    }
+    const $set: Partial<SubscriptionDoc> = { updated_at: new Date() };
+    if (patch.plan != null) {
+      $set.plan = patch.plan;
+    }
+    if (patch.status != null) {
+      $set.status = patch.status;
+    }
+    const result = await (await this.subscriptions()).findOneAndUpdate(
+      { id: rowId },
+      { $set },
+      { returnDocument: "after" },
+    );
+    if (!result) {
+      throw new Error(`No subscriptions row ${rowId}`);
+    }
+    return mapDoc(result);
   }
 
   async readSubscriptionByCustomer(

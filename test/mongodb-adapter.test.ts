@@ -4,7 +4,11 @@ import {
   DEFAULT_MONGO_URL,
   MongoAdapter,
 } from "../src/adapters/mongodb.js";
-import { runAdapterPassCondition, runLiveReadBackstop } from "./adapter-support.js";
+import {
+  runAdapterPassCondition,
+  runLiveReadBackstop,
+  runWriteReceipt,
+} from "./adapter-support.js";
 
 const replicaUrl = process.env.MONGO_URL?.trim() || DEFAULT_MONGO_URL;
 const standaloneUrl =
@@ -69,6 +73,19 @@ describe("MongoDB adapter", () => {
     });
     expect(result.livePlan).toBe("annual");
     expect(result.memoryStillActive).toBe(true);
+  });
+
+  it("returns a write receipt with the live value and retired memories", async () => {
+    const adapter = await openAdapter(replicaUrl, "rowtruth_mongo_receipt");
+    if (!adapter) {
+      console.warn(`Skipping MongoDB write-receipt test: cannot reach ${replicaUrl}.`);
+      return;
+    }
+    opened.push(adapter);
+    await runWriteReceipt({
+      adapter,
+      insert: (customerId, plan) => adapter.insertSubscription(customerId, plan),
+    });
   });
 
   it("falls back to polling when the deployment is not a replica set", async () => {

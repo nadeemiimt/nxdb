@@ -102,6 +102,29 @@ export async function readSubscriptionByCustomer(
   return result.rows[0] ? mapSubscription(result.rows[0]) : null;
 }
 
+export async function updateSubscriptionById(
+  pool: pg.Pool,
+  rowId: string,
+  patch: { plan?: string; status?: string },
+): Promise<SubscriptionRow> {
+  if (patch.plan == null && patch.status == null) {
+    throw new Error("A record update needs a plan or status");
+  }
+  const result = await pool.query(
+    `UPDATE subscriptions
+     SET plan = COALESCE($2, plan),
+         status = COALESCE($3, status),
+         updated_at = now()
+     WHERE id = $1
+     RETURNING id, customer_id, plan, status, updated_at`,
+    [rowId, patch.plan ?? null, patch.status ?? null],
+  );
+  if (!result.rows[0]) {
+    throw new Error(`No subscriptions row ${rowId}`);
+  }
+  return mapSubscription(result.rows[0]);
+}
+
 export async function readSubscriptionById(
   pool: pg.Pool,
   rowId: string,

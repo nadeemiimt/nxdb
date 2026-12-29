@@ -1,5 +1,5 @@
 import cassandra from "cassandra-driver";
-import type { RowChange, SubscriptionRow } from "../types.js";
+import type { RecordPatch, RowChange, SubscriptionRow } from "../types.js";
 import { ChangeBuffer, startInterval } from "./change-buffer.js";
 import {
   mapSubscriptionFields,
@@ -121,6 +121,31 @@ export class CassandraAdapter implements DatabaseAdapter {
       { prepare: true },
     );
     return result.rows[0] ? mapCassandraRow(result.rows[0]) : null;
+  }
+
+  async updateRecord(
+    table: string,
+    rowId: string,
+    patch: RecordPatch,
+  ): Promise<SubscriptionRow> {
+    if (table !== "subscriptions") {
+      throw new Error(`Cassandra adapter writes subscriptions, not ${table}`);
+    }
+    if (patch.plan == null && patch.status == null) {
+      throw new Error("A record update needs a plan or status");
+    }
+    const current = await this.readRecord(table, rowId);
+    if (!current) {
+      throw new Error(`No subscriptions row ${rowId}`);
+    }
+    const next: SubscriptionRow = {
+      ...current,
+      plan: patch.plan ?? current.plan,
+      status: patch.status ?? current.status,
+      updatedAt: new Date(),
+    };
+    await this.writeRowAndChange(current, next, "UPDATE");
+    return next;
   }
 
   async readSubscriptionByCustomer(

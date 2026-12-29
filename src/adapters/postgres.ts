@@ -6,8 +6,9 @@ import {
   pingDatabase,
   readSubscriptionByCustomer,
   readSubscriptionById,
+  updateSubscriptionById,
 } from "../db.js";
-import type { RowChange, SubscriptionRow } from "../types.js";
+import type { RecordPatch, RowChange, SubscriptionRow } from "../types.js";
 import type { ChangeListener, DatabaseAdapter } from "./types.js";
 
 export type PostgresAdapterOptions = {
@@ -55,6 +56,17 @@ export class PostgresAdapter implements DatabaseAdapter {
       throw new Error(`Postgres adapter reads subscriptions, not ${table}`);
     }
     return readSubscriptionById(this.pool, rowId);
+  }
+
+  async updateRecord(
+    table: string,
+    rowId: string,
+    patch: RecordPatch,
+  ): Promise<SubscriptionRow> {
+    if (table !== "subscriptions") {
+      throw new Error(`Postgres adapter writes subscriptions, not ${table}`);
+    }
+    return updateSubscriptionById(this.pool, rowId, patch);
   }
 
   async readSubscriptionByCustomer(

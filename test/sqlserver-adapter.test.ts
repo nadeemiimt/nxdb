@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { SqlServerAdapter } from "../src/adapters/sqlserver.js";
-import { runAdapterPassCondition, runLiveReadBackstop } from "./adapter-support.js";
+import {
+  runAdapterPassCondition,
+  runLiveReadBackstop,
+  runWriteReceipt,
+} from "./adapter-support.js";
 
 async function openAdapter(database: string): Promise<SqlServerAdapter | null> {
   const adapter = new SqlServerAdapter({ database, pollIntervalMs: 150 });
@@ -36,6 +40,19 @@ describe("SQL Server adapter", () => {
       insert: (customerId, plan) => adapter.insertSubscription(customerId, plan),
       changePlan: (customerId, plan) =>
         adapter.changePlanOutsideConversation(customerId, plan),
+    });
+  });
+
+  it("returns a write receipt with the live value and retired memories", async () => {
+    const adapter = await openAdapter("rowtruth_mssql_receipt");
+    if (!adapter) {
+      console.warn("Skipping SQL Server write-receipt test: cannot reach a local SQL Server.");
+      return;
+    }
+    opened.push(adapter);
+    await runWriteReceipt({
+      adapter,
+      insert: (customerId, plan) => adapter.insertSubscription(customerId, plan),
     });
   });
 
