@@ -113,17 +113,22 @@ export class DemoHub {
     return this.enqueue(() => this.multi.lookup());
   }
 
-  operatorView(): {
+  async operatorView(): Promise<{
     selected: OperatorView | null;
     multi: OperatorView | null;
     multiState: MultiSourceDemoState;
-  } {
-    const session = this.sessions.get(this.selected);
-    return {
-      selected: session ? session.operatorView() : null,
-      multi: this.multi.operatorView(),
-      multiState: this.multi.state(),
-    };
+  }> {
+    return this.enqueue(async () => {
+      const session = this.sessions.get(this.selected);
+      if (this.multi.operatorView()) {
+        await this.multi.lookup();
+      }
+      return {
+        selected: session ? await session.refreshOperatorView() : null,
+        multi: this.multi.operatorView(),
+        multiState: this.multi.state(),
+      };
+    });
   }
 
   memoryApi() {

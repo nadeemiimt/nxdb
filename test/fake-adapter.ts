@@ -207,7 +207,7 @@ export class FakeAdapter implements DatabaseAdapter {
     return rowId ? this.readRecord("subscriptions", rowId) : null;
   }
 
-  async startWatching(_onHint: () => void): Promise<void> {
+  async startWatching(_onHint: () => unknown): Promise<void> {
     this.watching = true;
   }
 

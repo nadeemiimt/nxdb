@@ -52,38 +52,67 @@ export class ChangeBuffer {
   }
 }
 
+export type PollHandle = {
+  stop: () => void;
+  idle: () => Promise<void>;
+};
+
 export function startInterval(
   intervalMs: number,
   tick: () => Promise<void>,
-): () => void {
+): PollHandle {
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let tail: Promise<void> = Promise.resolve();
 
-  const loop = async () => {
+  const enqueueTick = () => {
+    tail = tail.then(async () => {
+      if (stopped) {
+        return;
+      }
+      try {
+        await tick();
+      } catch {
+        // Keep polling. A later drain or live read is the backstop.
+      }
+    });
+  };
+
+  const schedule = () => {
     if (stopped) {
       return;
     }
-    try {
-      await tick();
-    } catch {
-      // Keep polling. A later drain or live read is the backstop.
-    }
-    if (!stopped) {
-      timer = setTimeout(() => {
-        void loop();
-      }, intervalMs);
-    }
+    timer = setTimeout(() => {
+      timer = null;
+      if (stopped) {
+        return;
+      }
+      enqueueTick();
+      schedule();
+    }, intervalMs);
   };
 
-  timer = setTimeout(() => {
-    void loop();
-  }, intervalMs);
-
-  return () => {
+  const stop = () => {
     stopped = true;
     if (timer) {
       clearTimeout(timer);
       timer = null;
     }
+  };
+
+  schedule();
+
+  return {
+    stop,
+    async idle() {
+      stop();
+      for (;;) {
+        const current = tail;
+        await current;
+        if (tail === current && timer == null) {
+          return;
+        }
+      }
+    },
   };
 }

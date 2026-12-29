@@ -162,9 +162,7 @@ export class Rowtruth {
       return;
     }
     for (const adapter of this.sources.values()) {
-      await adapter.startWatching(() => {
-        void this.catchUp();
-      });
+      await adapter.startWatching(() => this.catchUp());
     }
     this.watching = true;
     await this.catchUp();
@@ -175,6 +173,7 @@ export class Rowtruth {
     for (const adapter of this.sources.values()) {
       await adapter.stopWatching();
     }
+    await this.drainChain;
   }
 
   /** Optional Realtime or webhook wake-up. Live-read remains the backstop. */

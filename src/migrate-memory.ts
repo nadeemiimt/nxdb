@@ -14,6 +14,11 @@ export const MEMORY_MIGRATIONS: MemoryMigration[] = [
     name: "rowtruth_memory",
     file: "001_rowtruth_memory.sql",
   },
+  {
+    version: 2,
+    name: "rowtruth_memory_log_id",
+    file: "002_rowtruth_memory_log_id.sql",
+  },
 ];
 
 /**

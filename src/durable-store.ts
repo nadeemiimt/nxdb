@@ -18,7 +18,14 @@ import type {
  * Does not copy source rows as a second system of record.
  */
 export class PostgresMemoryLog {
-  constructor(private readonly pool: pg.Pool) {}
+  readonly logId: string;
+
+  constructor(
+    private readonly pool: pg.Pool,
+    logId = "default",
+  ) {
+    this.logId = logId.trim() || "default";
+  }
 
   async migrate(): Promise<void> {
     await applyMemoryMigrations(this.pool);
@@ -28,26 +35,37 @@ export class PostgresMemoryLog {
     const memories = await this.pool.query(
       `SELECT id, text, status, created_at, retired_at, retire_reason, tenant_id, user_id
        FROM rowtruth_memories
+       WHERE log_id = $1
        ORDER BY created_at, id`,
+      [this.logId],
     );
     const facts = await this.pool.query(
       `SELECT id, memory_id, text, status, created_at, retired_at, retire_reason,
               observed, tenant_id, user_id
        FROM rowtruth_facts
+       WHERE log_id = $1
        ORDER BY created_at, id`,
+      [this.logId],
     );
     const links = await this.pool.query(
-      `SELECT memory_id, fact_id, source, table_name, row_id FROM rowtruth_links`,
+      `SELECT memory_id, fact_id, source, table_name, row_id
+       FROM rowtruth_links
+       WHERE log_id = $1`,
+      [this.logId],
     );
     const retirements = await this.pool.query(
       `SELECT memory_id, fact_id, memory_text, source, table_name, row_id,
               reason, retired_at, change_id
        FROM rowtruth_retirements
+       WHERE log_id = $1
        ORDER BY id`,
+      [this.logId],
     );
     const lastReads = await this.pool.query(
       `SELECT source, table_name, row_id, read_at, feed_can_lag, live
-       FROM rowtruth_last_reads`,
+       FROM rowtruth_last_reads
+       WHERE log_id = $1`,
+      [this.logId],
     );
 
     const factRows: MemoryFact[] = facts.rows.map((row) => ({
@@ -132,17 +150,27 @@ export class PostgresMemoryLog {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
-      await client.query("DELETE FROM rowtruth_retirements");
-      await client.query("DELETE FROM rowtruth_links");
-      await client.query("DELETE FROM rowtruth_facts");
-      await client.query("DELETE FROM rowtruth_memories");
-      await client.query("DELETE FROM rowtruth_last_reads");
+      await client.query("DELETE FROM rowtruth_retirements WHERE log_id = $1", [
+        this.logId,
+      ]);
+      await client.query("DELETE FROM rowtruth_links WHERE log_id = $1", [
+        this.logId,
+      ]);
+      await client.query("DELETE FROM rowtruth_facts WHERE log_id = $1", [
+        this.logId,
+      ]);
+      await client.query("DELETE FROM rowtruth_memories WHERE log_id = $1", [
+        this.logId,
+      ]);
+      await client.query("DELETE FROM rowtruth_last_reads WHERE log_id = $1", [
+        this.logId,
+      ]);
 
       for (const memory of state.memories) {
         await client.query(
           `INSERT INTO rowtruth_memories
-             (id, text, status, created_at, retired_at, retire_reason, tenant_id, user_id)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+             (id, text, status, created_at, retired_at, retire_reason, tenant_id, user_id, log_id)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
           [
             memory.id,
             memory.text,
@@ -152,6 +180,7 @@ export class PostgresMemoryLog {
             memory.retireReason ?? null,
             memory.tenantId ?? null,
             memory.userId ?? null,
+            this.logId,
           ],
         );
       }
@@ -159,8 +188,8 @@ export class PostgresMemoryLog {
         await client.query(
           `INSERT INTO rowtruth_facts
              (id, memory_id, text, status, created_at, retired_at, retire_reason,
-              observed, tenant_id, user_id)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10)`,
+              observed, tenant_id, user_id, log_id)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11)`,
           [
             fact.id,
             fact.memoryId,
@@ -172,23 +201,24 @@ export class PostgresMemoryLog {
             JSON.stringify(fact.observed),
             fact.tenantId ?? null,
             fact.userId ?? null,
+            this.logId,
           ],
         );
       }
       for (const link of state.links) {
         await client.query(
           `INSERT INTO rowtruth_links
-             (memory_id, fact_id, source, table_name, row_id)
-           VALUES ($1, $2, $3, $4, $5)`,
-          [link.memoryId, link.factId, link.source, link.table, link.rowId],
+             (memory_id, fact_id, source, table_name, row_id, log_id)
+           VALUES ($1, $2, $3, $4, $5, $6)`,
+          [link.memoryId, link.factId, link.source, link.table, link.rowId, this.logId],
         );
       }
       for (const retirement of state.retirements) {
         await client.query(
           `INSERT INTO rowtruth_retirements
              (memory_id, fact_id, memory_text, source, table_name, row_id,
-              reason, retired_at, change_id)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+              reason, retired_at, change_id, log_id)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
           [
             retirement.memoryId,
             retirement.factId ?? null,
@@ -199,14 +229,15 @@ export class PostgresMemoryLog {
             retirement.reason,
             retirement.retiredAt,
             retirement.changeId ?? null,
+            this.logId,
           ],
         );
       }
       for (const read of state.lastReads) {
         await client.query(
           `INSERT INTO rowtruth_last_reads
-             (source, table_name, row_id, read_at, feed_can_lag, live)
-           VALUES ($1, $2, $3, $4, $5, $6::jsonb)`,
+             (source, table_name, row_id, read_at, feed_can_lag, live, log_id)
+           VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7)`,
           [
             read.source,
             read.table,
@@ -214,6 +245,7 @@ export class PostgresMemoryLog {
             read.readAt,
             read.feedCanLag,
             read.live ? JSON.stringify(read.live) : null,
+            this.logId,
           ],
         );
       }
@@ -227,11 +259,21 @@ export class PostgresMemoryLog {
   }
 
   async reset(): Promise<void> {
-    await this.pool.query(`
-      TRUNCATE rowtruth_retirements, rowtruth_links, rowtruth_facts,
-               rowtruth_memories, rowtruth_last_reads
-      RESTART IDENTITY
-    `);
+    await this.pool.query("DELETE FROM rowtruth_retirements WHERE log_id = $1", [
+      this.logId,
+    ]);
+    await this.pool.query("DELETE FROM rowtruth_links WHERE log_id = $1", [
+      this.logId,
+    ]);
+    await this.pool.query("DELETE FROM rowtruth_facts WHERE log_id = $1", [
+      this.logId,
+    ]);
+    await this.pool.query("DELETE FROM rowtruth_memories WHERE log_id = $1", [
+      this.logId,
+    ]);
+    await this.pool.query("DELETE FROM rowtruth_last_reads WHERE log_id = $1", [
+      this.logId,
+    ]);
   }
 }
 

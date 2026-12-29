@@ -8,7 +8,7 @@ import {
 } from "mongodb";
 import { assertIdent } from "../ident.js";
 import type { RecordPatch, RowChange, SubscriptionRow } from "../types.js";
-import { ChangeBuffer, startInterval } from "./change-buffer.js";
+import { ChangeBuffer, startInterval, type PollHandle } from "./change-buffer.js";
 import {
   mapGenericRecord,
   mapSubscriptionFields,
@@ -63,9 +63,9 @@ export class MongoAdapter implements DatabaseAdapter {
   private client: MongoClient | null = null;
   private db: Db | null = null;
   private stream: ChangeStream | null = null;
-  private stopPoll: (() => void) | null = null;
+  private stopPoll: PollHandle | null = null;
   private watching = false;
-  private onHint: (() => void) | null = null;
+  private onHint: (() => unknown) | null = null;
   private readonly buffer = new ChangeBuffer();
   private readonly snapshots = new Map<string, Record<string, unknown>>();
   private readonly declared = new Set<string>(["subscriptions"]);
@@ -179,7 +179,7 @@ export class MongoAdapter implements DatabaseAdapter {
     return doc ? mapDoc(doc) : null;
   }
 
-  async startWatching(onHint: () => void): Promise<void> {
+  async startWatching(onHint: () => unknown): Promise<void> {
     if (this.watching) {
       return;
     }
@@ -194,7 +194,7 @@ export class MongoAdapter implements DatabaseAdapter {
       this.stopPoll = startInterval(this.pollIntervalMs, async () => {
         const found = await this.pollDeclared();
         if (found) {
-          this.onHint?.();
+          await this.onHint?.();
         }
       });
     }
@@ -205,7 +205,8 @@ export class MongoAdapter implements DatabaseAdapter {
     this.watching = false;
     this.onHint = null;
     if (this.stopPoll) {
-      this.stopPoll();
+      this.stopPoll.stop();
+      await this.stopPoll.idle();
       this.stopPoll = null;
     }
     if (this.stream) {
@@ -375,7 +376,7 @@ export class MongoAdapter implements DatabaseAdapter {
     try {
       for await (const event of stream) {
         this.enqueueStreamEvent(event as ChangeStreamDocument<SubscriptionDoc>);
-        this.onHint?.();
+        await this.onHint?.();
       }
     } catch {
       // Stream closes on stopWatching.

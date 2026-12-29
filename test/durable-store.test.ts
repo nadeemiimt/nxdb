@@ -53,7 +53,7 @@ describe("durable memory log", () => {
     const versions = await pool.query(
       `SELECT version, name FROM rowtruth_schema_migrations ORDER BY version`,
     );
-    expect(versions.rows[0]?.version).toBe(1);
+    expect(versions.rows.map((row) => row.version)).toEqual([1, 2]);
     const sourceCopy = await pool.query(
       `SELECT 1 FROM information_schema.tables WHERE table_name = 'rowtruth_source_rows'`,
     );
@@ -97,5 +97,32 @@ describe("durable memory log", () => {
       String(subscription.id),
     );
     expect(live?.plan).toBe("annual");
+  });
+
+  it("keeps two memory logs in the same database from overwriting each other", async () => {
+    if (!available) {
+      return;
+    }
+    const first = new MemoryStore({ defaultSource: "postgres" });
+    const second = new MemoryStore({ defaultSource: "postgres" });
+    first.remember("Session fact", [{ table: "subscriptions", rowId: "1" }]);
+    second.remember("Multi-source fact", [
+      { source: "mongodb", table: "subscriptions", rowId: "abc" },
+    ]);
+
+    const sessionLog = new PostgresMemoryLog(pool, "demo-session");
+    const multiLog = new PostgresMemoryLog(pool, "demo-multi");
+    await sessionLog.migrate();
+    await sessionLog.save(first);
+    await multiLog.save(second);
+
+    first.remember("Session fact after rewrite", [
+      { table: "subscriptions", rowId: "1" },
+    ]);
+    await sessionLog.save(first);
+
+    const reloaded = new MemoryStore({ defaultSource: "postgres" });
+    await multiLog.load(reloaded);
+    expect(reloaded.facts.map((fact) => fact.text)).toEqual(["Multi-source fact"]);
   });
 });

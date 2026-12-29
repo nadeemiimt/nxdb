@@ -411,7 +411,17 @@ export class DemoSession {
   }
 
   async getState(): Promise<DemoState> {
-    return this.enqueue(() => this.snapshot());
+    return this.enqueue(async () => {
+      await this.catchUpUntilSettled();
+      return this.snapshot();
+    });
+  }
+
+  async refreshOperatorView() {
+    return this.enqueue(async () => {
+      await this.catchUpUntilSettled();
+      return this.rowtruth.operatorView();
+    });
   }
 
   operatorView() {

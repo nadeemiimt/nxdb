@@ -1,7 +1,7 @@
 import sql from "mssql";
 import { assertIdent, quoteSqlServerIdent } from "../ident.js";
 import type { RecordPatch, RowChange, SubscriptionRow } from "../types.js";
-import { ChangeBuffer, startInterval } from "./change-buffer.js";
+import { ChangeBuffer, startInterval, type PollHandle } from "./change-buffer.js";
 import {
   mapGenericRecord,
   mapSubscriptionFields,
@@ -37,8 +37,9 @@ export class SqlServerAdapter implements DatabaseAdapter {
   private readonly pollIntervalMs: number;
   private pool: sql.ConnectionPool | null = null;
   private watching = false;
-  private stopPoll: (() => void) | null = null;
-  private onHint: (() => void) | null = null;
+  private closed = false;
+  private stopPoll: PollHandle | null = null;
+  private onHint: (() => unknown) | null = null;
   private lastVersion = 0;
   private readonly buffer = new ChangeBuffer();
   private readonly snapshots = new Map<string, Record<string, unknown>>();
@@ -226,7 +227,7 @@ export class SqlServerAdapter implements DatabaseAdapter {
     return result.recordset[0] ? mapSqlRow(result.recordset[0]) : null;
   }
 
-  async startWatching(onHint: () => void): Promise<void> {
+  async startWatching(onHint: () => unknown): Promise<void> {
     if (this.watching) {
       return;
     }
@@ -236,7 +237,7 @@ export class SqlServerAdapter implements DatabaseAdapter {
     this.stopPoll = startInterval(this.pollIntervalMs, async () => {
       const found = await this.pollDeclared();
       if (found) {
-        this.onHint?.();
+        await this.onHint?.();
       }
     });
     this.watching = true;
@@ -246,7 +247,8 @@ export class SqlServerAdapter implements DatabaseAdapter {
     this.watching = false;
     this.onHint = null;
     if (this.stopPoll) {
-      this.stopPoll();
+      this.stopPoll.stop();
+      await this.stopPoll.idle();
       this.stopPoll = null;
     }
   }
@@ -268,6 +270,7 @@ export class SqlServerAdapter implements DatabaseAdapter {
   }
 
   async close(): Promise<void> {
+    this.closed = true;
     await this.stopWatching();
     if (this.pool) {
       await this.pool.close();
@@ -340,6 +343,9 @@ export class SqlServerAdapter implements DatabaseAdapter {
   }
 
   private async connect(): Promise<sql.ConnectionPool> {
+    if (this.closed) {
+      throw new Error("SQL Server adapter is closed");
+    }
     if (!this.pool) {
       this.pool = new sql.ConnectionPool(this.config);
       await this.pool.connect();
@@ -431,6 +437,9 @@ export class SqlServerAdapter implements DatabaseAdapter {
   }
 
   private async pollDeclared(): Promise<boolean> {
+    if (this.closed || !this.pool) {
+      return false;
+    }
     let found = await this.pollChangeTracking();
     for (const table of this.declared) {
       if (table === "subscriptions") {

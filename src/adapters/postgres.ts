@@ -161,7 +161,7 @@ export class PostgresAdapter implements DatabaseAdapter {
     );
   }
 
-  async startWatching(onHint: () => void): Promise<void> {
+  async startWatching(onHint: () => unknown): Promise<void> {
     if (this.watching) {
       return;
     }

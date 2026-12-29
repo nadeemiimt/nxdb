@@ -22,7 +22,7 @@ Source rows stay in the database the customer already runs. Rowtruth stores fact
 | `src/agent-tools.ts` | Agent-facing wrapper around those calls |
 | `src/http-api.ts` | Small `/v1` HTTP API for the six agent calls |
 | `src/memory-store.ts` | Memories, facts, source-qualified links, retirements |
-| `src/durable-store.ts` | Durable memory log in a Postgres database the customer already runs |
+| `src/durable-store.ts` | Durable memory log in a Postgres database the customer already runs. Pass a `logId` when two Rowtruth instances share that database |
 | `src/migrate-memory.ts`, `src/migrations/` | Versioned migrations for Rowtruth tables only |
 | `src/agent.ts` | Support agent that never answers from a retired memory |
 | `src/naive-agent.ts` | Tool-off agent that answers only from memory |

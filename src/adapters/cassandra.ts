@@ -1,7 +1,7 @@
 import cassandra from "cassandra-driver";
 import { assertIdent, quoteCassandraIdent } from "../ident.js";
 import type { RecordPatch, RowChange, SubscriptionRow } from "../types.js";
-import { ChangeBuffer, startInterval } from "./change-buffer.js";
+import { ChangeBuffer, startInterval, type PollHandle } from "./change-buffer.js";
 import {
   mapGenericRecord,
   mapSubscriptionFields,
@@ -40,8 +40,9 @@ export class CassandraAdapter implements DatabaseAdapter {
   private readonly declared = new Set<string>(["subscriptions"]);
   private client: cassandra.Client | null = null;
   private watching = false;
-  private stopPoll: (() => void) | null = null;
-  private onHint: (() => void) | null = null;
+  private closed = false;
+  private stopPoll: PollHandle | null = null;
+  private onHint: (() => unknown) | null = null;
   private lastChangeId: cassandra.types.TimeUuid | null = null;
   private readonly buffer = new ChangeBuffer();
   private readonly snapshots = new Map<string, Record<string, unknown>>();
@@ -189,7 +190,7 @@ export class CassandraAdapter implements DatabaseAdapter {
     return this.readRecord("subscriptions", String(rowId));
   }
 
-  async startWatching(onHint: () => void): Promise<void> {
+  async startWatching(onHint: () => unknown): Promise<void> {
     if (this.watching) {
       return;
     }
@@ -199,7 +200,7 @@ export class CassandraAdapter implements DatabaseAdapter {
     this.stopPoll = startInterval(this.pollIntervalMs, async () => {
       const found = await this.pollChanges();
       if (found) {
-        this.onHint?.();
+        await this.onHint?.();
       }
     });
     this.watching = true;
@@ -209,7 +210,8 @@ export class CassandraAdapter implements DatabaseAdapter {
     this.watching = false;
     this.onHint = null;
     if (this.stopPoll) {
-      this.stopPoll();
+      this.stopPoll.stop();
+      await this.stopPoll.idle();
       this.stopPoll = null;
     }
   }
@@ -231,6 +233,7 @@ export class CassandraAdapter implements DatabaseAdapter {
   }
 
   async close(): Promise<void> {
+    this.closed = true;
     await this.stopWatching();
     if (this.client) {
       await this.client.shutdown();
@@ -407,6 +410,9 @@ export class CassandraAdapter implements DatabaseAdapter {
   }
 
   private async pollChanges(): Promise<boolean> {
+    if (this.closed || !this.client) {
+      return false;
+    }
     const fromLog = await this.pollChangeLog();
     const fromLive = await this.pollLiveRows();
     let fromDeclared = false;
@@ -620,6 +626,9 @@ export class CassandraAdapter implements DatabaseAdapter {
   private keyspaceReady = false;
 
   private async connect(useKeyspace = true): Promise<cassandra.Client> {
+    if (this.closed) {
+      throw new Error("Cassandra adapter is closed");
+    }
     if (!this.client) {
       this.client = new Client({
         contactPoints: this.contactPoints,

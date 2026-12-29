@@ -46,7 +46,7 @@ export class DemoMulti {
   async start(available: DemoDatabase[]): Promise<void> {
     await this.stop();
     if (this.postgresPool) {
-      this.memoryLog = new PostgresMemoryLog(this.postgresPool);
+      this.memoryLog = new PostgresMemoryLog(this.postgresPool, "demo-multi");
     }
 
     const sources: Array<{ id: string; adapter: DatabaseAdapter }> = [];

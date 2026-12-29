@@ -72,7 +72,7 @@ async function handle(
     }
 
     if (req.method === "GET" && url.pathname === "/api/operator") {
-      sendJson(res, 200, hub.operatorView());
+      sendJson(res, 200, await hub.operatorView());
       return;
     }
 

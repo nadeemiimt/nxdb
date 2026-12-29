@@ -61,7 +61,7 @@ export interface DatabaseAdapter {
    * Start observing changes. `onHint` is a wake-up: a notification, a stream
    * event, or a poll tick. Callers still drain and then re-read the live row.
    */
-  startWatching(onHint: () => void): Promise<void>;
+  startWatching(onHint: () => unknown): Promise<void>;
   stopWatching(): Promise<void>;
 
   /** Take newly observed changes since the last drain. */
