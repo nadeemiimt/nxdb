@@ -427,6 +427,15 @@ legend {
   color: var(--live);
 }
 
+.operator-body pre {
+  overflow: auto;
+  background: #f7f1e6;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 10px 12px;
+  font-size: 0.85rem;
+}
+
 .status {
   min-height: 1.4em;
   color: var(--muted);

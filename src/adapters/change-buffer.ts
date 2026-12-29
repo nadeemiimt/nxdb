@@ -16,6 +16,7 @@ export class ChangeBuffer {
   ): RowChange {
     const recorded: RowChange = {
       id: change.id ?? this.nextId++,
+      source: change.source,
       tableName: change.tableName,
       rowId: change.rowId,
       op: change.op,

@@ -158,7 +158,11 @@ export function createPostgresBackend(
     readByCustomer: (customerId) =>
       adapter.readSubscriptionByCustomer(customerId),
     createRowtruth: () =>
-      new Rowtruth({ pool: ownedPool, connectionString }),
+      new Rowtruth({
+        pool: ownedPool,
+        connectionString,
+        memoryPool: ownedPool,
+      }),
     close: async () => {
       await adapter.close();
       if (ownsPool) {

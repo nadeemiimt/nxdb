@@ -31,6 +31,7 @@ export function parseJsonRecord(value: unknown): Record<string, unknown> | null 
 /** Normalize a live row so retirement reasons can read plan/status/customer_id. */
 export function snapshotRow(row: SubscriptionRow): Record<string, unknown> {
   return {
+    ...(row.fields ?? {}),
     id: row.id,
     customer_id: row.customerId,
     plan: row.plan,
@@ -39,6 +40,30 @@ export function snapshotRow(row: SubscriptionRow): Record<string, unknown> {
       row.updatedAt instanceof Date
         ? row.updatedAt.toISOString()
         : String(row.updatedAt),
+  };
+}
+
+/** Map an arbitrary declared row. Subscriptions fields stay populated when present. */
+export function mapGenericRecord(raw: Record<string, unknown>): SubscriptionRow {
+  const id = raw.id ?? raw._id ?? "";
+  const updated = raw.updated_at ?? raw.updatedAt;
+  return {
+    id:
+      typeof id === "number"
+        ? id
+        : typeof id === "bigint"
+          ? Number(id)
+          : String(id),
+    customerId: String(raw.customer_id ?? raw.customerId ?? ""),
+    plan: raw.plan != null ? String(raw.plan) : "",
+    status: raw.status != null ? String(raw.status) : "",
+    updatedAt:
+      updated instanceof Date
+        ? updated
+        : updated
+          ? new Date(String(updated))
+          : new Date(),
+    fields: { ...raw },
   };
 }
 
@@ -75,11 +100,23 @@ export function rowsEqual(
   if (left == null || right == null) {
     return left === right;
   }
-  return (
-    String(left.plan) === String(right.plan) &&
-    String(left.status) === String(right.status) &&
-    String(left.customer_id) === String(right.customer_id)
-  );
+  if (
+    String(left.plan ?? "") !== String(right.plan ?? "") ||
+    String(left.status ?? "") !== String(right.status ?? "") ||
+    String(left.customer_id ?? "") !== String(right.customer_id ?? "")
+  ) {
+    return false;
+  }
+  const keys = new Set([...Object.keys(left), ...Object.keys(right)]);
+  for (const key of keys) {
+    if (key === "updated_at" || key === "updatedAt") {
+      continue;
+    }
+    if (String(left[key] ?? "") !== String(right[key] ?? "")) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export function sleep(ms: number): Promise<void> {

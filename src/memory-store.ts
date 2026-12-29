@@ -1,8 +1,12 @@
 import { randomUUID } from "node:crypto";
+import { qualifyRecord } from "./record-ref.js";
 import type {
+  LastLiveRead,
   Memory,
   MemoryFact,
+  MemoryScope,
   ObservedRecord,
+  QualifiedRecordRef,
   RecordRef,
   Retirement,
   RowLink,
@@ -14,19 +18,43 @@ export type FactInput = {
   observed?: ObservedRecord[];
 };
 
+export type MemoryStoreState = {
+  memories: Memory[];
+  facts: MemoryFact[];
+  links: RowLink[];
+  retirements: Retirement[];
+  lastReads: LastLiveRead[];
+};
+
+export type MemoryStoreOptions = {
+  defaultSource?: string;
+  scope?: MemoryScope;
+};
+
 /**
- * In-process memory store backed by plain tables (arrays).
- * The app writes memories and declares which rows they depend on.
- * A memory may hold several facts; a row change retires only the facts
- * tied to that row.
+ * Memory store backed by plain tables (arrays). Persistence, when configured,
+ * writes these tables to a database the customer already runs. Source rows
+ * stay in their home database.
  */
 export class MemoryStore {
   readonly memories: Memory[] = [];
   readonly facts: MemoryFact[] = [];
   readonly links: RowLink[] = [];
   readonly retirements: Retirement[] = [];
+  readonly lastReads: LastLiveRead[] = [];
+  defaultSource: string;
+  scope: MemoryScope;
 
-  remember(text: string, links: Array<{ table: string; rowId: string }>): Memory {
+  constructor(options: MemoryStoreOptions = {}) {
+    this.defaultSource = options.defaultSource?.trim() || "default";
+    this.scope = { ...(options.scope ?? {}) };
+  }
+
+  setScope(scope: MemoryScope): void {
+    this.scope = { ...scope };
+  }
+
+  remember(text: string, links: Array<RecordRef>): Memory {
     return this.rememberFacts([{ text, links }]);
   }
 
@@ -45,7 +73,9 @@ export class MemoryStore {
       }
       return {
         text: trimmed,
-        links: input.links,
+        links: input.links.map((link) =>
+          qualifyRecord(link, this.defaultSource),
+        ),
         observed: input.observed ?? [],
       };
     });
@@ -56,6 +86,8 @@ export class MemoryStore {
       status: "active",
       createdAt: new Date(),
       facts: [],
+      tenantId: this.scope.tenantId,
+      userId: this.scope.userId,
     };
     this.memories.push(memory);
 
@@ -68,11 +100,13 @@ export class MemoryStore {
         createdAt: memory.createdAt,
         links: [],
         observed: [...input.observed],
+        tenantId: this.scope.tenantId,
+        userId: this.scope.userId,
       };
       this.facts.push(fact);
       memory.facts.push(fact);
       for (const link of input.links) {
-        this.declareLink(memory.id, link.table, link.rowId, fact.id);
+        this.declareQualifiedLink(memory.id, link, fact.id);
       }
     }
 
@@ -84,29 +118,13 @@ export class MemoryStore {
     table: string,
     rowId: string,
     factId?: string,
+    source?: string,
   ): RowLink {
-    const memory = this.getMemory(memoryId);
-    if (!memory) {
-      throw new Error(`Unknown memory ${memoryId}`);
-    }
-    const fact = factId
-      ? this.getFact(factId)
-      : memory.facts.find((entry) => entry.status === "active") ?? memory.facts[0];
-    if (!fact || fact.memoryId !== memoryId) {
-      throw new Error(`Unknown fact for memory ${memoryId}`);
-    }
-
-    const existing = this.links.find(
-      (link) =>
-        link.factId === fact.id && link.table === table && link.rowId === rowId,
+    return this.declareQualifiedLink(
+      memoryId,
+      qualifyRecord({ source, table, rowId }, this.defaultSource),
+      factId,
     );
-    if (existing) {
-      return existing;
-    }
-    const link: RowLink = { memoryId, factId: fact.id, table, rowId };
-    this.links.push(link);
-    fact.links.push({ table, rowId });
-    return link;
   }
 
   recordObservation(factId: string, observed: ObservedRecord[]): void {
@@ -117,42 +135,65 @@ export class MemoryStore {
     fact.observed = [...observed];
   }
 
+  recordLiveRead(read: LastLiveRead): void {
+    const index = this.lastReads.findIndex(
+      (entry) =>
+        entry.source === read.source &&
+        entry.table === read.table &&
+        entry.rowId === read.rowId,
+    );
+    if (index >= 0) {
+      this.lastReads[index] = read;
+      return;
+    }
+    this.lastReads.push(read);
+  }
+
   getMemory(id: string): Memory | undefined {
-    return this.memories.find((memory) => memory.id === id);
+    const memory = this.memories.find((entry) => entry.id === id);
+    return memory && this.inScope(memory) ? memory : undefined;
   }
 
   getFact(id: string): MemoryFact | undefined {
-    return this.facts.find((fact) => fact.id === id);
+    const fact = this.facts.find((entry) => entry.id === id);
+    return fact && this.inScope(fact) ? fact : undefined;
   }
 
   activeMemories(): Memory[] {
-    return this.memories.filter((memory) => memory.status === "active");
+    return this.memories.filter(
+      (memory) => memory.status === "active" && this.inScope(memory),
+    );
   }
 
   retiredMemories(): Memory[] {
-    return this.memories.filter((memory) => memory.status === "retired");
-  }
-
-  memoriesLinkedTo(table: string, rowId: string): Memory[] {
-    const ids = new Set(
-      this.links
-        .filter((link) => link.table === table && link.rowId === rowId)
-        .map((link) => link.memoryId),
+    return this.memories.filter(
+      (memory) => memory.status === "retired" && this.inScope(memory),
     );
-    return this.memories.filter((memory) => ids.has(memory.id));
   }
 
-  factsLinkedTo(table: string, rowId: string): MemoryFact[] {
+  memoriesLinkedTo(table: string, rowId: string, source?: string): Memory[] {
     const ids = new Set(
-      this.links
-        .filter((link) => link.table === table && link.rowId === rowId)
-        .map((link) => link.factId),
+      this.matchingLinks(table, rowId, source).map((link) => link.memoryId),
     );
-    return this.facts.filter((fact) => ids.has(fact.id));
+    return this.memories.filter(
+      (memory) => ids.has(memory.id) && this.inScope(memory),
+    );
   }
 
-  hasActiveFact(memoryId: string, table: string, rowId: string): boolean {
-    return this.factsLinkedTo(table, rowId).some(
+  factsLinkedTo(table: string, rowId: string, source?: string): MemoryFact[] {
+    const ids = new Set(
+      this.matchingLinks(table, rowId, source).map((link) => link.factId),
+    );
+    return this.facts.filter((fact) => ids.has(fact.id) && this.inScope(fact));
+  }
+
+  hasActiveFact(
+    memoryId: string,
+    table: string,
+    rowId: string,
+    source?: string,
+  ): boolean {
+    return this.factsLinkedTo(table, rowId, source).some(
       (fact) => fact.memoryId === memoryId && fact.status === "active",
     );
   }
@@ -162,6 +203,7 @@ export class MemoryStore {
     rowId: string,
     reason: string,
     changeId?: number,
+    source?: string,
   ): Retirement[] {
     const trimmedReason = reason.trim();
     if (!trimmedReason) {
@@ -170,11 +212,17 @@ export class MemoryStore {
 
     const retiredAt = new Date();
     const recorded: Retirement[] = [];
+    const links = this.matchingLinks(table, rowId, source);
 
-    for (const fact of this.factsLinkedTo(table, rowId)) {
+    for (const fact of this.facts.filter((entry) =>
+      links.some((link) => link.factId === entry.id),
+    )) {
       if (fact.status === "retired") {
         continue;
       }
+      const link =
+        links.find((entry) => entry.factId === fact.id) ??
+        fact.links[0];
       fact.status = "retired";
       fact.retiredAt = retiredAt;
       fact.retireReason = trimmedReason;
@@ -183,6 +231,7 @@ export class MemoryStore {
         memoryId: fact.memoryId,
         factId: fact.id,
         memoryText: fact.text,
+        source: link?.source ?? source ?? this.defaultSource,
         table,
         rowId,
         reason: trimmedReason,
@@ -197,15 +246,124 @@ export class MemoryStore {
     return recorded;
   }
 
+  snapshot(): MemoryStoreState {
+    return {
+      memories: this.memories.map(cloneMemory),
+      facts: this.facts.map(cloneFact),
+      links: this.links.map((link) => ({ ...link })),
+      retirements: this.retirements.map(cloneRetirement),
+      lastReads: this.lastReads.map(cloneLastRead),
+    };
+  }
+
+  restore(state: MemoryStoreState): void {
+    this.reset();
+    for (const memory of state.memories) {
+      this.memories.push(cloneMemory(memory));
+    }
+    for (const fact of state.facts) {
+      this.facts.push(cloneFact(fact));
+    }
+    for (const memory of this.memories) {
+      memory.facts = this.facts.filter((fact) => fact.memoryId === memory.id);
+    }
+    this.links.push(...state.links.map((link) => ({ ...link })));
+    this.retirements.push(...state.retirements.map(cloneRetirement));
+    this.lastReads.push(...state.lastReads.map(cloneLastRead));
+  }
+
   reset(): void {
     this.memories.length = 0;
     this.facts.length = 0;
     this.links.length = 0;
     this.retirements.length = 0;
+    this.lastReads.length = 0;
+  }
+
+  scopedFacts(): MemoryFact[] {
+    return this.facts.filter((fact) => this.inScope(fact));
+  }
+
+  scopedLinks(): RowLink[] {
+    const factIds = new Set(this.scopedFacts().map((fact) => fact.id));
+    return this.links.filter((link) => factIds.has(link.factId));
+  }
+
+  scopedRetirements(): Retirement[] {
+    const factIds = new Set(this.scopedFacts().map((fact) => fact.id));
+    return this.retirements.filter(
+      (retirement) =>
+        retirement.factId == null || factIds.has(retirement.factId),
+    );
+  }
+
+  private declareQualifiedLink(
+    memoryId: string,
+    link: QualifiedRecordRef,
+    factId?: string,
+  ): RowLink {
+    const memory = this.memories.find((entry) => entry.id === memoryId);
+    if (!memory) {
+      throw new Error(`Unknown memory ${memoryId}`);
+    }
+    const fact = factId
+      ? this.facts.find((entry) => entry.id === factId)
+      : memory.facts.find((entry) => entry.status === "active") ??
+        memory.facts[0];
+    if (!fact || fact.memoryId !== memoryId) {
+      throw new Error(`Unknown fact for memory ${memoryId}`);
+    }
+
+    const existing = this.links.find(
+      (entry) =>
+        entry.factId === fact.id &&
+        entry.source === link.source &&
+        entry.table === link.table &&
+        entry.rowId === link.rowId,
+    );
+    if (existing) {
+      return existing;
+    }
+    const stored: RowLink = {
+      memoryId,
+      factId: fact.id,
+      source: link.source,
+      table: link.table,
+      rowId: link.rowId,
+    };
+    this.links.push(stored);
+    fact.links.push({ ...link });
+    return stored;
+  }
+
+  private matchingLinks(
+    table: string,
+    rowId: string,
+    source?: string,
+  ): RowLink[] {
+    return this.links.filter((link) => {
+      if (link.table !== table || link.rowId !== rowId) {
+        return false;
+      }
+      if (source && link.source !== source) {
+        return false;
+      }
+      return true;
+    });
+  }
+
+  private inScope(entry: { tenantId?: string; userId?: string }): boolean {
+    if (this.scope.tenantId && entry.tenantId !== this.scope.tenantId) {
+      return false;
+    }
+    if (this.scope.userId && entry.userId !== this.scope.userId) {
+      return false;
+    }
+    return true;
   }
 
   private refreshMemory(memoryId: string): void {
-    const memory = this.getMemory(memoryId);
+    const memory = this.memories.find((entry) => entry.id === memoryId);
     if (!memory) {
       return;
     }
@@ -227,4 +385,48 @@ export class MemoryStore {
     }
     memory.status = "active";
   }
+}
+
+function cloneFact(fact: MemoryFact): MemoryFact {
+  return {
+    ...fact,
+    createdAt: new Date(fact.createdAt),
+    retiredAt: fact.retiredAt ? new Date(fact.retiredAt) : undefined,
+    links: fact.links.map((link) => ({ ...link })),
+    observed: fact.observed.map((entry) => ({
+      ...entry,
+      fields: entry.fields ? { ...entry.fields } : null,
+      readAt: new Date(entry.readAt),
+    })),
+  };
+}
+
+function cloneMemory(memory: Memory): Memory {
+  return {
+    ...memory,
+    createdAt: new Date(memory.createdAt),
+    retiredAt: memory.retiredAt ? new Date(memory.retiredAt) : undefined,
+    facts: memory.facts.map(cloneFact),
+  };
+}
+
+function cloneRetirement(retirement: Retirement): Retirement {
+  return {
+    ...retirement,
+    retiredAt: new Date(retirement.retiredAt),
+  };
+}
+
+function cloneLastRead(read: LastLiveRead): LastLiveRead {
+  return {
+    ...read,
+    readAt: new Date(read.readAt),
+    live: read.live
+      ? {
+          ...read.live,
+          updatedAt: new Date(read.live.updatedAt),
+          fields: read.live.fields ? { ...read.live.fields } : undefined,
+        }
+      : null,
+  };
 }

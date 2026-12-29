@@ -89,6 +89,7 @@ describe("pass condition checker", () => {
         {
           memoryId: "m1",
           memoryText: "Customer acme is on the monthly plan",
+          source: "postgres",
           table: "subscriptions",
           rowId: "1",
           reason: "subscriptions row 1 changed (plan monthly → annual)",
@@ -109,6 +110,7 @@ describe("pass condition checker", () => {
         {
           memoryId: "m1",
           memoryText: "Customer acme is on the monthly plan",
+          source: "postgres",
           table: "subscriptions",
           rowId: "1",
           reason: "   ",

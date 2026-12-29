@@ -1,7 +1,9 @@
 import type pg from "pg";
 import { PostgresAdapter } from "./adapters/postgres.js";
 import type { DatabaseAdapter } from "./adapters/types.js";
+import { PostgresMemoryLog } from "./durable-store.js";
 import { MemoryStore, type FactInput } from "./memory-store.js";
+import { qualifyRecord } from "./record-ref.js";
 import {
   liveChangeReason,
   observedDiffers,
@@ -13,80 +15,171 @@ import type {
   FactLookup,
   FreshnessCheck,
   FreshnessRecord,
+  LastLiveRead,
   LiveRead,
   Memory,
   MemoryFact,
+  MemoryScope,
   ObservedRecord,
+  OperatorView,
+  QualifiedRecordRef,
   RecordPatch,
   RecordRef,
   Retirement,
   RetirementExplanation,
+  RetirementNotice,
   RowChange,
   SubscriptionRow,
   WriteReceipt,
 } from "./types.js";
 
+export type RowtruthSource = {
+  id: string;
+  adapter: DatabaseAdapter;
+};
+
 export type RowtruthOptions = {
   adapter?: DatabaseAdapter;
+  adapters?: DatabaseAdapter[];
+  sources?: RowtruthSource[];
   pool?: pg.Pool;
   connectionString?: string;
+  listenConnectionString?: string;
   store?: MemoryStore;
+  /** Durable memory log in a Postgres database the customer already runs. */
+  memoryLog?: PostgresMemoryLog;
+  memoryPool?: pg.Pool;
+  scope?: MemoryScope;
+  onRetirement?: (notice: RetirementNotice) => void | Promise<void>;
+  retirementWebhookUrl?: string;
 };
 
 /**
  * Watches declared source records, retires dependent memories when those
  * records change, and reads the live record before the agent answers.
- * Postgres remains the default adapter; MongoDB, SQL Server, and Cassandra
- * sit behind the same interface.
+ * One instance can watch several sources. A change retires only facts tied
+ * to that source row. Source rows stay in their home database.
  */
 export class Rowtruth {
   readonly store: MemoryStore;
   readonly adapter: DatabaseAdapter;
+  readonly sources: Map<string, DatabaseAdapter>;
+  private readonly defaultSource: string;
+  private readonly memoryLog: PostgresMemoryLog | null;
+  private readonly onRetirement?: (
+    notice: RetirementNotice,
+  ) => void | Promise<void>;
+  private readonly retirementWebhookUrl?: string;
   private drainChain: Promise<void> = Promise.resolve();
+  private persistChain: Promise<void> = Promise.resolve();
   private watching = false;
+  private loaded = false;
 
   constructor(options: RowtruthOptions) {
-    this.adapter = resolveAdapter(options);
-    this.store = options.store ?? new MemoryStore();
+    this.sources = resolveSources(options);
+    const first = [...this.sources.values()][0];
+    if (!first) {
+      throw new Error("Rowtruth needs at least one source adapter");
+    }
+    this.adapter = first;
+    this.defaultSource = [...this.sources.keys()][0] ?? first.sourceId;
+    this.store =
+      options.store ??
+      new MemoryStore({
+        defaultSource: this.defaultSource,
+        scope: options.scope,
+      });
+    this.store.defaultSource = this.defaultSource;
+    if (options.scope) {
+      this.store.setScope(options.scope);
+    }
+    this.memoryLog =
+      options.memoryLog ??
+      (options.memoryPool ? new PostgresMemoryLog(options.memoryPool) : null);
+    this.onRetirement = options.onRetirement;
+    this.retirementWebhookUrl = options.retirementWebhookUrl?.trim() || undefined;
+  }
+
+  setScope(scope: MemoryScope): void {
+    this.store.setScope(scope);
   }
 
   async migrate(): Promise<void> {
-    await this.adapter.migrate();
+    for (const adapter of this.sources.values()) {
+      await adapter.migrate();
+      await adapter.declareTable("subscriptions");
+    }
+    if (this.memoryLog) {
+      await this.memoryLog.migrate();
+      await this.memoryLog.load(this.store);
+      this.loaded = true;
+    }
   }
 
-  remember(
-    text: string,
-    links: Array<{ table: string; rowId: string }>,
-  ): Memory {
-    return this.store.remember(text, links);
+  async declareTable(table: string, source?: string): Promise<void> {
+    const adapter = this.requireAdapter(source);
+    await adapter.declareTable(table);
+  }
+
+  remember(text: string, links: Array<RecordRef>): Memory {
+    const memory = this.store.remember(
+      text,
+      links.map((link) => this.qualify(link)),
+    );
+    void this.persist();
+    return memory;
   }
 
   rememberFacts(facts: FactInput[]): Memory {
-    return this.store.rememberFacts(facts);
+    const memory = this.store.rememberFacts(
+      facts.map((fact) => ({
+        ...fact,
+        links: fact.links.map((link) => this.qualify(link)),
+      })),
+    );
+    void this.persist();
+    return memory;
   }
 
-  declareLink(memoryId: string, table: string, rowId: string) {
-    return this.store.declareLink(memoryId, table, rowId);
+  declareLink(memoryId: string, table: string, rowId: string, source?: string) {
+    const link = this.store.declareLink(
+      memoryId,
+      table,
+      rowId,
+      undefined,
+      source ?? this.defaultSource,
+    );
+    void this.persist();
+    return link;
   }
 
   retirements(): Retirement[] {
-    return [...this.store.retirements];
+    return [...this.store.scopedRetirements()];
   }
 
   async startWatching(): Promise<void> {
     if (this.watching) {
       return;
     }
-    await this.adapter.startWatching(() => {
-      void this.catchUp();
-    });
+    for (const adapter of this.sources.values()) {
+      await adapter.startWatching(() => {
+        void this.catchUp();
+      });
+    }
     this.watching = true;
     await this.catchUp();
   }
 
   async stopWatching(): Promise<void> {
     this.watching = false;
-    await this.adapter.stopWatching();
+    for (const adapter of this.sources.values()) {
+      await adapter.stopWatching();
+    }
+  }
+
+  /** Optional Realtime or webhook wake-up. Live-read remains the backstop. */
+  async wakeUp(): Promise<Retirement[]> {
+    return this.catchUp();
   }
 
   /** Drain unprocessed row changes and retire linked memories. */
@@ -99,17 +192,24 @@ export class Rowtruth {
     return recorded;
   }
 
-  async liveRead(table: string, rowId: string): Promise<LiveRead> {
-    if (table !== "subscriptions") {
-      throw new Error(`Rowtruth v1 only reads subscriptions, not ${table}`);
-    }
-    const row = await this.adapter.readRecord(table, rowId);
-    return {
+  async liveRead(
+    table: string,
+    rowId: string,
+    source?: string,
+  ): Promise<LiveRead> {
+    const adapter = this.requireAdapter(source);
+    this.requireDeclared(adapter, table);
+    const row = await adapter.readRecord(table, rowId);
+    const read: LiveRead = {
+      source: adapter.sourceId,
       table,
       rowId,
       row,
       readAt: new Date(),
+      feedCanLag: adapter.feedCanLag,
     };
+    this.store.recordLiveRead({ ...read, live: row });
+    return read;
   }
 
   /**
@@ -125,18 +225,21 @@ export class Rowtruth {
 
   /**
    * Save several facts in one memory. Each fact keeps its own row links.
-   * A change to one row retires only the facts tied to that row.
+   * A change to one source row retires only the facts tied to that row.
    */
   async saveFacts(
     facts: Array<{ text: string; records: RecordRef | RecordRef[] }>,
   ): Promise<Memory> {
+    await this.catchUp();
     const inputs: FactInput[] = [];
     for (const fact of facts) {
-      const links = normalizeRecords(fact.records);
+      const links = this.normalizeRecords(fact.records);
       const observed = await this.observeRecords(links);
       inputs.push({ text: fact.text, links, observed });
     }
-    return this.store.rememberFacts(inputs);
+    const memory = this.store.rememberFacts(inputs);
+    await this.persist();
+    return memory;
   }
 
   /**
@@ -147,10 +250,12 @@ export class Rowtruth {
     const freshness = await this.checkFreshness(records);
     return {
       records: freshness.records.map((record) => ({
+        source: record.source,
         table: record.table,
         rowId: record.rowId,
         row: record.live,
         readAt: record.readAt,
+        feedCanLag: record.feedCanLag,
       })),
       liveFacts: freshness.liveFacts,
       retiredFacts: freshness.retiredFacts,
@@ -184,17 +289,23 @@ export class Rowtruth {
     records: RecordRef | RecordRef[],
   ): Promise<FreshnessCheck> {
     await this.catchUp();
-    const refs = normalizeRecords(records);
+    const refs = this.normalizeRecords(records);
     const checked: FreshnessRecord[] = [];
     const liveFacts: MemoryFact[] = [];
     const retiredFacts: MemoryFact[] = [];
     const seenFacts = new Set<string>();
 
     for (const ref of refs) {
-      const live = await this.liveRead(ref.table, ref.rowId);
-      this.retireStaleFacts(ref.table, ref.rowId, live.row, live.readAt);
+      const live = await this.liveRead(ref.table, ref.rowId, ref.source);
+      await this.retireStaleFacts(
+        ref.source,
+        ref.table,
+        ref.rowId,
+        live.row,
+        live.readAt,
+      );
 
-      const linked = this.store.factsLinkedTo(ref.table, ref.rowId);
+      const linked = this.store.factsLinkedTo(ref.table, ref.rowId, ref.source);
       const retirementReasons = [
         ...new Set(
           linked
@@ -204,17 +315,22 @@ export class Rowtruth {
       ];
       const observedChanged = linked.some((fact) => {
         const observed = fact.observed.find(
-          (entry) => entry.table === ref.table && entry.rowId === ref.rowId,
+          (entry) =>
+            entry.source === ref.source &&
+            entry.table === ref.table &&
+            entry.rowId === ref.rowId,
         );
         return observed ? observedDiffers(observed, live.row) : false;
       });
 
       checked.push({
+        source: ref.source,
         table: ref.table,
         rowId: ref.rowId,
         changed: observedChanged || retirementReasons.length > 0,
         live: live.row,
         readAt: live.readAt,
+        feedCanLag: live.feedCanLag,
         retirementReasons,
       });
 
@@ -231,6 +347,7 @@ export class Rowtruth {
       }
     }
 
+    await this.persist();
     return {
       changed: checked.some((record) => record.changed),
       records: checked,
@@ -247,38 +364,48 @@ export class Rowtruth {
     table: string,
     rowId: string,
     patch: RecordPatch,
+    source?: string,
   ): Promise<WriteReceipt> {
-    if (table !== "subscriptions") {
-      throw new Error(`Rowtruth v1 only writes subscriptions, not ${table}`);
-    }
-    const before = await this.adapter.readRecord(table, rowId);
+    const adapter = this.requireAdapter(source);
+    this.requireDeclared(adapter, table);
+    const before = await adapter.readRecord(table, rowId);
     if (!before) {
-      throw new Error(`No ${table} row ${rowId}`);
+      throw new Error(`No ${table} row ${rowId} on source ${adapter.sourceId}`);
     }
     const alreadyRetired = new Set(
       this.store
-        .factsLinkedTo(table, rowId)
+        .factsLinkedTo(table, rowId, adapter.sourceId)
         .filter((fact) => fact.status === "retired")
         .map((fact) => fact.id),
     );
 
-    await this.adapter.updateRecord(table, rowId, patch);
-    const live = await this.liveRead(table, rowId);
+    await adapter.updateRecord(table, rowId, patch);
+    const live = await this.liveRead(table, rowId, adapter.sourceId);
     if (!live.row) {
       throw new Error(`No ${table} row ${rowId} after write`);
     }
 
     await this.catchUp();
-    this.retireStaleFacts(table, rowId, live.row, live.readAt, before);
+    await this.retireStaleFacts(
+      adapter.sourceId,
+      table,
+      rowId,
+      live.row,
+      live.readAt,
+      before,
+    );
     const retiredMemories = this.store.retirements.filter(
       (retirement) =>
+        retirement.source === adapter.sourceId &&
         retirement.table === table &&
         retirement.rowId === rowId &&
         retirement.factId != null &&
         !alreadyRetired.has(retirement.factId),
     );
 
+    await this.persist();
     return {
+      source: adapter.sourceId,
       table,
       rowId,
       row: live.row,
@@ -293,22 +420,27 @@ export class Rowtruth {
    */
   async contextForCustomer(
     customerId: string,
-    options: { catchUp?: boolean } = {},
+    options: { catchUp?: boolean; source?: string } = {},
   ): Promise<AgentContext> {
     if (options.catchUp !== false) {
       await this.catchUp();
     }
 
-    const liveRow = await this.adapter.readSubscriptionByCustomer(customerId);
+    const adapter = this.requireAdapter(options.source);
+    const liveRow = await adapter.readSubscriptionByCustomer(customerId);
     const live: LiveRead = {
+      source: adapter.sourceId,
       table: "subscriptions",
       rowId: liveRow ? String(liveRow.id) : "",
       row: liveRow,
       readAt: new Date(),
+      feedCanLag: adapter.feedCanLag,
     };
+    this.store.recordLiveRead({ ...live, live: liveRow });
 
     if (liveRow) {
-      this.retireStaleFacts(
+      await this.retireStaleFacts(
+        adapter.sourceId,
         "subscriptions",
         String(liveRow.id),
         liveRow,
@@ -317,9 +449,14 @@ export class Rowtruth {
     }
 
     const linked = liveRow
-      ? this.store.memoriesLinkedTo("subscriptions", String(liveRow.id))
+      ? this.store.memoriesLinkedTo(
+          "subscriptions",
+          String(liveRow.id),
+          adapter.sourceId,
+        )
       : [];
 
+    await this.persist();
     return {
       customerId,
       live,
@@ -329,6 +466,7 @@ export class Rowtruth {
               memory.id,
               "subscriptions",
               String(liveRow.id),
+              adapter.sourceId,
             )
           : false,
       ),
@@ -338,41 +476,90 @@ export class Rowtruth {
               memory.id,
               "subscriptions",
               String(liveRow.id),
+              adapter.sourceId,
             )
           : memory.status === "retired",
       ),
     };
   }
 
+  operatorView(): OperatorView {
+    return {
+      facts: this.store.scopedFacts(),
+      links: this.store.scopedLinks(),
+      retirements: this.store.scopedRetirements(),
+      lastReads: [...this.store.lastReads],
+      sources: [...this.sources.entries()].map(([id, adapter]) => ({
+        id,
+        kind: adapter.kind,
+        changeFeed: adapter.changeFeed,
+        feedCanLag: adapter.feedCanLag,
+        declaredTables: adapter.declaredTables(),
+      })),
+    };
+  }
+
+  async persist(): Promise<void> {
+    if (!this.memoryLog) {
+      return;
+    }
+    this.persistChain = this.persistChain.then(async () => {
+      if (!this.loaded) {
+        await this.memoryLog?.migrate();
+        this.loaded = true;
+      }
+      await this.memoryLog?.save(this.store);
+    });
+    await this.persistChain;
+  }
+
   private async drainOnce(): Promise<Retirement[]> {
-    const pending = await this.adapter.drainChanges();
     const recorded: Retirement[] = [];
-    for (const change of pending) {
-      recorded.push(...this.applyChange(change));
+    for (const [sourceId, adapter] of this.sources) {
+      const pending = await adapter.drainChanges();
+      for (const change of pending) {
+        recorded.push(
+          ...(await this.applyChange({
+            ...change,
+            source: change.source ?? sourceId,
+          })),
+        );
+      }
+    }
+    if (recorded.length > 0) {
+      await this.persist();
     }
     return recorded;
   }
 
-  private applyChange(change: RowChange): Retirement[] {
+  private async applyChange(change: RowChange): Promise<Retirement[]> {
+    const source = change.source ?? this.defaultSource;
     const reason = retirementReason(change);
-    return this.store.retireLinked(
+    const retired = this.store.retireLinked(
       change.tableName,
       change.rowId,
       reason,
       change.id,
+      source,
     );
+    await this.emitRetirements(retired);
+    return retired;
   }
 
-  private async observeRecords(links: RecordRef[]): Promise<ObservedRecord[]> {
+  private async observeRecords(
+    links: QualifiedRecordRef[],
+  ): Promise<ObservedRecord[]> {
     const observed: ObservedRecord[] = [];
     for (const link of links) {
-      const live = await this.liveRead(link.table, link.rowId);
+      const live = await this.liveRead(link.table, link.rowId, link.source);
       observed.push({
+        source: link.source,
         table: link.table,
         rowId: link.rowId,
         plan: live.row?.plan ?? null,
         status: live.row?.status ?? null,
         customerId: live.row?.customerId ?? null,
+        fields: live.row?.fields ?? snapshotFields(live.row),
         readAt: live.readAt,
       });
     }
@@ -383,20 +570,24 @@ export class Rowtruth {
    * If a fact was saved against a snapshot, or a write just changed the row,
    * retire facts whose observed or previous value no longer matches the live row.
    */
-  private retireStaleFacts(
+  private async retireStaleFacts(
+    source: string,
     table: string,
     rowId: string,
     live: SubscriptionRow | null,
     readAt: Date,
     previous?: SubscriptionRow | null,
-  ): Retirement[] {
-    const linked = this.store.factsLinkedTo(table, rowId);
+  ): Promise<Retirement[]> {
+    const linked = this.store.factsLinkedTo(table, rowId, source);
     const stale = linked.filter((fact) => {
       if (fact.status !== "active") {
         return false;
       }
       const observed = fact.observed.find(
-        (entry) => entry.table === table && entry.rowId === rowId,
+        (entry) =>
+          entry.source === source &&
+          entry.table === table &&
+          entry.rowId === rowId,
       );
       if (observed) {
         return observedDiffers(observed, live);
@@ -414,36 +605,102 @@ export class Rowtruth {
       previous ??
       snapshotAsRow(
         stale[0]?.observed.find(
-          (entry) => entry.table === table && entry.rowId === rowId,
+          (entry) =>
+            entry.source === source &&
+            entry.table === table &&
+            entry.rowId === rowId,
         ),
         rowId,
       );
     const reason = liveChangeReason(table, rowId, before, live, readAt);
-    return this.store.retireLinked(table, rowId, reason);
+    const retired = this.store.retireLinked(table, rowId, reason, undefined, source);
+    await this.emitRetirements(retired);
+    return retired;
+  }
+
+  private async emitRetirements(retirements: Retirement[]): Promise<void> {
+    for (const retirement of retirements) {
+      if (!retirement.factId) {
+        continue;
+      }
+      const notice: RetirementNotice = {
+        factId: retirement.factId,
+        source: retirement.source,
+        table: retirement.table,
+        rowId: retirement.rowId,
+        reason: retirement.reason,
+        retiredAt: retirement.retiredAt,
+      };
+      if (this.onRetirement) {
+        await this.onRetirement(notice);
+      }
+      if (this.retirementWebhookUrl) {
+        await postRetirementNotice(this.retirementWebhookUrl, notice);
+      }
+    }
+  }
+
+  private qualify(record: RecordRef): QualifiedRecordRef {
+    return qualifyRecord(record, this.defaultSource);
+  }
+
+  private normalizeRecords(
+    records: RecordRef | RecordRef[],
+  ): QualifiedRecordRef[] {
+    const list = Array.isArray(records) ? records : [records];
+    if (list.length === 0) {
+      throw new Error("At least one record is required");
+    }
+    return list.map((record) => this.qualify(record));
+  }
+
+  private requireAdapter(source?: string): DatabaseAdapter {
+    const id = source?.trim() || this.defaultSource;
+    const adapter = this.sources.get(id);
+    if (!adapter) {
+      throw new Error(`Unknown source ${id}`);
+    }
+    return adapter;
+  }
+
+  private requireDeclared(adapter: DatabaseAdapter, table: string): void {
+    if (!adapter.declaredTables().includes(table)) {
+      throw new Error(
+        `Table ${table} is not declared on source ${adapter.sourceId}. Declare it before saving a link.`,
+      );
+    }
   }
 }
 
-function resolveAdapter(options: RowtruthOptions): DatabaseAdapter {
-  if (options.adapter) {
-    return options.adapter;
+function resolveSources(options: RowtruthOptions): Map<string, DatabaseAdapter> {
+  const sources = new Map<string, DatabaseAdapter>();
+  if (options.sources) {
+    for (const source of options.sources) {
+      sources.set(source.id, source.adapter);
+    }
   }
-  if (options.pool && options.connectionString) {
-    return new PostgresAdapter({
+  if (options.adapters) {
+    for (const adapter of options.adapters) {
+      sources.set(adapter.sourceId, adapter);
+    }
+  }
+  if (options.adapter) {
+    sources.set(options.adapter.sourceId, options.adapter);
+  }
+  if (sources.size === 0 && options.pool && options.connectionString) {
+    const adapter = new PostgresAdapter({
       pool: options.pool,
       connectionString: options.connectionString,
+      listenConnectionString: options.listenConnectionString,
     });
+    sources.set(adapter.sourceId, adapter);
   }
-  throw new Error(
-    "Rowtruth needs an adapter, or a Postgres pool and connectionString",
-  );
-}
-
-function normalizeRecords(records: RecordRef | RecordRef[]): RecordRef[] {
-  const list = Array.isArray(records) ? records : [records];
-  if (list.length === 0) {
-    throw new Error("At least one record is required");
+  if (sources.size === 0) {
+    throw new Error(
+      "Rowtruth needs an adapter, sources, or a Postgres pool and connectionString",
+    );
   }
-  return list;
+  return sources;
 }
 
 function explainFact(
@@ -461,6 +718,7 @@ function explainFact(
     status: fact.status,
     reason: fact.retireReason ?? retirement?.reason ?? null,
     retiredAt: fact.retiredAt ?? retirement?.retiredAt ?? null,
+    source: retirement?.source ?? link?.source ?? null,
     table: retirement?.table ?? link?.table ?? null,
     rowId: retirement?.rowId ?? link?.rowId ?? null,
   };
@@ -470,14 +728,58 @@ function snapshotAsRow(
   observed: ObservedRecord | undefined,
   rowId: string,
 ): SubscriptionRow | null {
-  if (!observed || observed.plan == null || observed.customerId == null) {
+  if (!observed) {
+    return null;
+  }
+  if (observed.plan == null && !observed.fields) {
     return null;
   }
   return {
     id: rowId,
-    customerId: observed.customerId,
-    plan: observed.plan,
+    customerId: observed.customerId ?? "",
+    plan: observed.plan ?? "",
     status: observed.status ?? "active",
     updatedAt: observed.readAt,
+    fields: observed.fields ?? undefined,
   };
 }
+
+function snapshotFields(
+  row: SubscriptionRow | null,
+): Record<string, unknown> | null {
+  if (!row) {
+    return null;
+  }
+  return {
+    plan: row.plan,
+    status: row.status,
+    customer_id: row.customerId,
+    ...(row.fields ?? {}),
+  };
+}
+
+async function postRetirementNotice(
+  url: string,
+  notice: RetirementNotice,
+): Promise<void> {
+  try {
+    await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        factId: notice.factId,
+        row: {
+          source: notice.source,
+          table: notice.table,
+          rowId: notice.rowId,
+        },
+        reason: notice.reason,
+        time: notice.retiredAt.toISOString(),
+      }),
+    });
+  } catch {
+    // A missed notice does not undo the retirement. The live read still wins.
+  }
+}
+
+export type { LastLiveRead };

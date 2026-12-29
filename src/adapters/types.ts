@@ -1,4 +1,9 @@
-import type { RecordPatch, RowChange, SubscriptionRow } from "../types.js";
+import type {
+  PostgresRlsContext,
+  RecordPatch,
+  RowChange,
+  SubscriptionRow,
+} from "../types.js";
 
 export type AdapterKind = "postgres" | "mongodb" | "sqlserver" | "cassandra";
 
@@ -22,9 +27,17 @@ export type ChangeListener = (change: RowChange) => void;
 export interface DatabaseAdapter {
   readonly kind: AdapterKind;
   readonly changeFeed: ChangeFeedKind;
+  /** Stable source id used on record links. Defaults to `kind` when omitted. */
+  readonly sourceId: string;
+  /** True when this source's change feed can lag behind the live row. */
+  readonly feedCanLag: boolean;
 
   ping(): Promise<boolean>;
   migrate(): Promise<void>;
+
+  /** Watch a declared table or collection. Links are never guessed. */
+  declareTable(table: string): Promise<void>;
+  declaredTables(): string[];
 
   /** Read the live record by table/collection and row id. */
   readRecord(table: string, rowId: string): Promise<SubscriptionRow | null>;
@@ -66,3 +79,5 @@ export interface DatabaseAdapter {
 
   close(): Promise<void>;
 }
+
+export type { PostgresRlsContext };

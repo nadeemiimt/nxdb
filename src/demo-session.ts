@@ -414,6 +414,14 @@ export class DemoSession {
     return this.enqueue(() => this.snapshot());
   }
 
+  operatorView() {
+    return this.rowtruth.operatorView();
+  }
+
+  memoryApi() {
+    return this.rowtruth;
+  }
+
   private async catchUpUntilSettled(): Promise<void> {
     for (let attempt = 0; attempt < 20; attempt += 1) {
       await this.rowtruth.catchUp();
@@ -423,6 +431,10 @@ export class DemoSession {
         if (!live) {
           continue;
         }
+        await this.rowtruth.lookupFacts({
+          table: "subscriptions",
+          rowId: String(live.id),
+        });
         const linked = this.rowtruth.store.factsLinkedTo(
           "subscriptions",
           String(live.id),

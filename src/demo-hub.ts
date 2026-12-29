@@ -9,7 +9,9 @@ import {
   type DemoDatabase,
   type DemoDatabaseInfo,
 } from "./demo-backend.js";
+import { DemoMulti, type MultiSourceDemoState } from "./demo-multi.js";
 import { DemoSession, type DemoState } from "./demo-session.js";
+import type { OperatorView } from "./types.js";
 import type pg from "pg";
 
 export class DemoHub {
@@ -21,11 +23,14 @@ export class DemoHub {
   >();
   private databases: DemoDatabaseInfo[] = [];
   private chain: Promise<void> = Promise.resolve();
+  private readonly multi: DemoMulti;
 
   constructor(
     private readonly postgresPool?: pg.Pool,
     private readonly postgresUrl?: string,
-  ) {}
+  ) {
+    this.multi = new DemoMulti(postgresPool, postgresUrl);
+  }
 
   async start(): Promise<void> {
     this.databases = await probeDatabases();
@@ -35,6 +40,9 @@ export class DemoHub {
       }
       await this.openSession(info.id);
     }
+    await this.multi.start(
+      this.databases.filter((info) => info.available).map((info) => info.id),
+    );
     if (!this.sessions.has("postgres")) {
       const first = this.databases.find((info) => info.available);
       if (first) {
@@ -44,6 +52,7 @@ export class DemoHub {
   }
 
   async stop(): Promise<void> {
+    await this.multi.stop();
     for (const session of this.sessions.values()) {
       await session.stop();
     }
@@ -82,8 +91,47 @@ export class DemoHub {
     return this.enqueue(async () => {
       const session = this.requireSession();
       await session.reset();
+      await this.multi.start(
+        this.databases.filter((info) => info.available).map((info) => info.id),
+      );
       return this.snapshot();
     });
+  }
+
+  async saveMultiSourceFact(): Promise<MultiSourceDemoState> {
+    return this.enqueue(() => this.multi.saveFact());
+  }
+
+  async changeMultiSourcePlan(
+    source: string,
+    plan: string,
+  ): Promise<MultiSourceDemoState> {
+    return this.enqueue(() => this.multi.changePlan(source, plan));
+  }
+
+  async lookupMultiSource(): Promise<MultiSourceDemoState> {
+    return this.enqueue(() => this.multi.lookup());
+  }
+
+  operatorView(): {
+    selected: OperatorView | null;
+    multi: OperatorView | null;
+    multiState: MultiSourceDemoState;
+  } {
+    const session = this.sessions.get(this.selected);
+    return {
+      selected: session ? session.operatorView() : null,
+      multi: this.multi.operatorView(),
+      multiState: this.multi.state(),
+    };
+  }
+
+  memoryApi() {
+    return this.sessions.get(this.selected)?.memoryApi() ?? null;
+  }
+
+  multiState() {
+    return this.multi.state();
   }
 
   async changePlan(plan: string, customerId?: string): Promise<DemoState> {

@@ -1,18 +1,60 @@
 import { ChangeBuffer } from "../src/adapters/change-buffer.js";
 import type { DatabaseAdapter } from "../src/adapters/types.js";
 import type { RecordPatch, RowChange, SubscriptionRow } from "../src/types.js";
-import { snapshotRow } from "../src/adapters/mapping.js";
+import { mapGenericRecord, snapshotRow } from "../src/adapters/mapping.js";
 
 /** In-memory adapter for agent-tool tests that do not need a real database. */
 export class FakeAdapter implements DatabaseAdapter {
-  readonly kind = "postgres" as const;
-  readonly changeFeed = "postgres-notify" as const;
+  readonly kind: "postgres" | "mongodb" | "sqlserver" | "cassandra";
+  readonly changeFeed:
+    | "postgres-notify"
+    | "mongodb-change-stream"
+    | "mongodb-poll"
+    | "sqlserver-change-tracking"
+    | "cassandra-change-log+poll";
+  readonly sourceId: string;
+  readonly feedCanLag: boolean;
 
   private readonly rows = new Map<string, SubscriptionRow>();
+  private readonly extra = new Map<string, Map<string, Record<string, unknown>>>();
   private readonly byCustomer = new Map<string, string>();
   private readonly buffer = new ChangeBuffer();
+  private readonly declared = new Set<string>(["subscriptions"]);
   private nextId = 1;
   private watching = false;
+
+  constructor(
+    options: {
+      sourceId?: string;
+      kind?: FakeAdapter["kind"];
+      feedCanLag?: boolean;
+    } = {},
+  ) {
+    this.kind = options.kind ?? "postgres";
+    this.sourceId = options.sourceId?.trim() || this.kind;
+    this.feedCanLag = options.feedCanLag ?? this.kind !== "postgres";
+    this.changeFeed =
+      this.kind === "mongodb"
+        ? this.feedCanLag
+          ? "mongodb-poll"
+          : "mongodb-change-stream"
+        : this.kind === "sqlserver"
+          ? "sqlserver-change-tracking"
+          : this.kind === "cassandra"
+            ? "cassandra-change-log+poll"
+            : "postgres-notify";
+  }
+
+  declaredTables(): string[] {
+    return [...this.declared];
+  }
+
+  async declareTable(table: string): Promise<void> {
+    this.declared.add(table);
+    if (!this.extra.has(table) && table !== "subscriptions") {
+      this.extra.set(table, new Map());
+    }
+  }
 
   async ping(): Promise<boolean> {
     return true;
@@ -34,6 +76,7 @@ export class FakeAdapter implements DatabaseAdapter {
     this.rows.set(id, row);
     this.byCustomer.set(customerId, id);
     this.buffer.push({
+      source: this.sourceId,
       tableName: "subscriptions",
       rowId: id,
       op: "INSERT",
@@ -44,15 +87,40 @@ export class FakeAdapter implements DatabaseAdapter {
     return { ...row };
   }
 
+  async insertGeneric(
+    table: string,
+    rowId: string,
+    fields: Record<string, unknown>,
+  ): Promise<SubscriptionRow> {
+    await this.declareTable(table);
+    const stored = { id: rowId, ...fields };
+    this.extra.get(table)?.set(rowId, stored);
+    const row = mapGenericRecord(stored);
+    this.buffer.push({
+      source: this.sourceId,
+      tableName: table,
+      rowId,
+      op: "INSERT",
+      oldRow: null,
+      newRow: snapshotRow(row),
+      changedAt: new Date(),
+    });
+    return row;
+  }
+
   async readRecord(
     table: string,
     rowId: string,
   ): Promise<SubscriptionRow | null> {
-    if (table !== "subscriptions") {
-      throw new Error(`Fake adapter reads subscriptions, not ${table}`);
+    if (!this.declared.has(table)) {
+      throw new Error(`Table ${table} is not declared on source ${this.sourceId}`);
     }
-    const row = this.rows.get(rowId);
-    return row ? { ...row } : null;
+    if (table === "subscriptions") {
+      const row = this.rows.get(rowId);
+      return row ? { ...row } : null;
+    }
+    const raw = this.extra.get(table)?.get(rowId);
+    return raw ? mapGenericRecord(raw) : null;
   }
 
   async updateRecord(
@@ -60,8 +128,32 @@ export class FakeAdapter implements DatabaseAdapter {
     rowId: string,
     patch: RecordPatch,
   ): Promise<SubscriptionRow> {
+    if (!this.declared.has(table)) {
+      throw new Error(`Table ${table} is not declared on source ${this.sourceId}`);
+    }
     if (table !== "subscriptions") {
-      throw new Error(`Fake adapter writes subscriptions, not ${table}`);
+      const current = this.extra.get(table)?.get(rowId);
+      if (!current) {
+        throw new Error(`No ${table} row ${rowId}`);
+      }
+      const next = {
+        ...current,
+        ...(patch.fields ?? {}),
+        ...(patch.plan != null ? { plan: patch.plan } : {}),
+        ...(patch.status != null ? { status: patch.status } : {}),
+      };
+      this.extra.get(table)?.set(rowId, next);
+      const mapped = mapGenericRecord(next);
+      this.buffer.push({
+        source: this.sourceId,
+        tableName: table,
+        rowId,
+        op: "UPDATE",
+        oldRow: snapshotRow(mapGenericRecord(current)),
+        newRow: snapshotRow(mapped),
+        changedAt: new Date(),
+      });
+      return mapped;
     }
     if (patch.plan == null && patch.status == null) {
       throw new Error("A record update needs a plan or status");
@@ -78,6 +170,7 @@ export class FakeAdapter implements DatabaseAdapter {
     };
     this.rows.set(rowId, next);
     this.buffer.push({
+      source: this.sourceId,
       tableName: "subscriptions",
       rowId,
       op: "UPDATE",
@@ -123,7 +216,10 @@ export class FakeAdapter implements DatabaseAdapter {
   }
 
   async drainChanges(): Promise<RowChange[]> {
-    return this.buffer.drain();
+    return this.buffer.drain().map((change) => ({
+      ...change,
+      source: change.source ?? this.sourceId,
+    }));
   }
 
   async observeRecord(

@@ -1,7 +1,12 @@
 import sql from "mssql";
+import { assertIdent, quoteSqlServerIdent } from "../ident.js";
 import type { RecordPatch, RowChange, SubscriptionRow } from "../types.js";
 import { ChangeBuffer, startInterval } from "./change-buffer.js";
-import { mapSubscriptionFields, snapshotRow } from "./mapping.js";
+import {
+  mapGenericRecord,
+  mapSubscriptionFields,
+  snapshotRow,
+} from "./mapping.js";
 import type { ChangeListener, DatabaseAdapter } from "./types.js";
 
 export const DEFAULT_SQLSERVER_PASSWORD = "Rowtruth_Test1";
@@ -13,6 +18,7 @@ export type SqlServerAdapterOptions = {
   password?: string;
   database?: string;
   pollIntervalMs?: number;
+  sourceId?: string;
 };
 
 /**
@@ -23,6 +29,8 @@ export type SqlServerAdapterOptions = {
 export class SqlServerAdapter implements DatabaseAdapter {
   readonly kind = "sqlserver" as const;
   readonly changeFeed = "sqlserver-change-tracking" as const;
+  readonly sourceId: string;
+  readonly feedCanLag = true;
 
   private readonly config: sql.config;
   private readonly database: string;
@@ -34,10 +42,12 @@ export class SqlServerAdapter implements DatabaseAdapter {
   private lastVersion = 0;
   private readonly buffer = new ChangeBuffer();
   private readonly snapshots = new Map<string, Record<string, unknown>>();
+  private readonly declared = new Set<string>(["subscriptions"]);
 
   constructor(options: SqlServerAdapterOptions = {}) {
     this.database = options.database?.trim() || sqlServerDatabase();
     this.pollIntervalMs = options.pollIntervalMs ?? 250;
+    this.sourceId = options.sourceId?.trim() || "sqlserver";
     this.config = {
       server: options.server?.trim() || sqlServerServer(),
       port: options.port ?? sqlServerPort(),
@@ -49,6 +59,31 @@ export class SqlServerAdapter implements DatabaseAdapter {
         trustServerCertificate: true,
       },
     };
+  }
+
+  declaredTables(): string[] {
+    return [...this.declared];
+  }
+
+  async declareTable(table: string): Promise<void> {
+    const name = assertIdent(table, "table");
+    this.declared.add(name);
+    if (name === "subscriptions") {
+      return;
+    }
+    const pool = await this.connect();
+    const trackingTable = await pool.request().query(`
+      SELECT 1 AS enabled
+      FROM sys.change_tracking_tables
+      WHERE object_id = OBJECT_ID('dbo.${name}')
+    `);
+    if (trackingTable.recordset.length === 0) {
+      await pool.request().query(`
+        ALTER TABLE dbo.${quoteSqlServerIdent(name)}
+        ENABLE CHANGE_TRACKING
+        WITH (TRACK_COLUMNS_UPDATED = ON)
+      `);
+    }
   }
 
   async ping(): Promise<boolean> {
@@ -119,8 +154,18 @@ export class SqlServerAdapter implements DatabaseAdapter {
     table: string,
     rowId: string,
   ): Promise<SubscriptionRow | null> {
+    this.requireDeclared(table);
     if (table !== "subscriptions") {
-      throw new Error(`SQL Server adapter reads subscriptions, not ${table}`);
+      const pool = await this.connect();
+      const result = await pool
+        .request()
+        .input("id", sql.NVarChar, rowId)
+        .query(
+          `SELECT * FROM dbo.${quoteSqlServerIdent(table)} WHERE CAST(id AS NVARCHAR(128)) = @id`,
+        );
+      return result.recordset[0]
+        ? mapGenericRecord(result.recordset[0] as Record<string, unknown>)
+        : null;
     }
     const pool = await this.connect();
     const result = await pool
@@ -139,8 +184,9 @@ export class SqlServerAdapter implements DatabaseAdapter {
     rowId: string,
     patch: RecordPatch,
   ): Promise<SubscriptionRow> {
+    this.requireDeclared(table);
     if (table !== "subscriptions") {
-      throw new Error(`SQL Server adapter writes subscriptions, not ${table}`);
+      return this.updateGeneric(table, rowId, patch);
     }
     if (patch.plan == null && patch.status == null) {
       throw new Error("A record update needs a plan or status");
@@ -188,7 +234,7 @@ export class SqlServerAdapter implements DatabaseAdapter {
     await this.captureSnapshots();
     this.lastVersion = await this.currentVersion();
     this.stopPoll = startInterval(this.pollIntervalMs, async () => {
-      const found = await this.pollChangeTracking();
+      const found = await this.pollDeclared();
       if (found) {
         this.onHint?.();
       }
@@ -206,8 +252,11 @@ export class SqlServerAdapter implements DatabaseAdapter {
   }
 
   async drainChanges(): Promise<RowChange[]> {
-    await this.pollChangeTracking();
-    return this.buffer.drain();
+    await this.pollDeclared();
+    return this.buffer.drain().map((change) => ({
+      ...change,
+      source: change.source ?? this.sourceId,
+    }));
   }
 
   async observeRecord(
@@ -324,6 +373,133 @@ export class SqlServerAdapter implements DatabaseAdapter {
       const row = mapSqlRow(raw);
       this.snapshots.set(String(row.id), snapshotRow(row));
     }
+    for (const table of this.declared) {
+      if (table === "subscriptions") {
+        continue;
+      }
+      const generic = await pool
+        .request()
+        .query(`SELECT * FROM dbo.${quoteSqlServerIdent(table)}`);
+      for (const raw of generic.recordset) {
+        const row = mapGenericRecord(raw as Record<string, unknown>);
+        this.snapshots.set(`${table}\0${String(row.id)}`, snapshotRow(row));
+      }
+    }
+  }
+
+  private requireDeclared(table: string): void {
+    if (!this.declared.has(table)) {
+      throw new Error(
+        `Table ${table} is not declared on source ${this.sourceId}. Declare it before watching or reading.`,
+      );
+    }
+  }
+
+  private async updateGeneric(
+    table: string,
+    rowId: string,
+    patch: RecordPatch,
+  ): Promise<SubscriptionRow> {
+    const fields: Record<string, unknown> = { ...(patch.fields ?? {}) };
+    if (patch.plan != null) {
+      fields.plan = patch.plan;
+    }
+    if (patch.status != null) {
+      fields.status = patch.status;
+    }
+    const columns = Object.keys(fields);
+    if (columns.length === 0) {
+      throw new Error("A record update needs a plan, status, or fields");
+    }
+    const pool = await this.connect();
+    const request = pool.request().input("id", sql.NVarChar, rowId);
+    const assignments = columns.map((column, index) => {
+      const name = assertIdent(column, "column");
+      request.input(`f${index}`, fields[column] as never);
+      return `${quoteSqlServerIdent(name)} = @f${index}`;
+    });
+    const result = await request.query(
+      `UPDATE dbo.${quoteSqlServerIdent(table)}
+       SET ${assignments.join(", ")}
+       OUTPUT INSERTED.*
+       WHERE CAST(id AS NVARCHAR(128)) = @id`,
+    );
+    if (!result.recordset[0]) {
+      throw new Error(`No ${table} row ${rowId}`);
+    }
+    return mapGenericRecord(result.recordset[0] as Record<string, unknown>);
+  }
+
+  private async pollDeclared(): Promise<boolean> {
+    let found = await this.pollChangeTracking();
+    for (const table of this.declared) {
+      if (table === "subscriptions") {
+        continue;
+      }
+      if (await this.pollGenericTable(table)) {
+        found = true;
+      }
+    }
+    return found;
+  }
+
+  private async pollGenericTable(table: string): Promise<boolean> {
+    const pool = await this.connect();
+    const result = await pool
+      .request()
+      .query(`SELECT * FROM dbo.${quoteSqlServerIdent(table)}`);
+    const seen = new Set<string>();
+    let found = false;
+    for (const raw of result.recordset) {
+      const row = mapGenericRecord(raw as Record<string, unknown>);
+      const rowId = String(row.id);
+      const snapKey = `${table}\0${rowId}`;
+      seen.add(snapKey);
+      const next = snapshotRow(row);
+      const previous = this.snapshots.get(snapKey) ?? null;
+      if (!previous) {
+        this.snapshots.set(snapKey, next);
+        this.buffer.push({
+          source: this.sourceId,
+          tableName: table,
+          rowId,
+          op: "INSERT",
+          oldRow: null,
+          newRow: next,
+          changedAt: new Date(),
+        });
+        found = true;
+      } else if (JSON.stringify(previous) !== JSON.stringify(next)) {
+        this.snapshots.set(snapKey, next);
+        this.buffer.push({
+          source: this.sourceId,
+          tableName: table,
+          rowId,
+          op: "UPDATE",
+          oldRow: previous,
+          newRow: next,
+          changedAt: new Date(),
+        });
+        found = true;
+      }
+    }
+    for (const [snapKey, previous] of this.snapshots) {
+      if (!snapKey.startsWith(`${table}\0`) || seen.has(snapKey)) {
+        continue;
+      }
+      this.snapshots.delete(snapKey);
+      this.buffer.push({
+        source: this.sourceId,
+        tableName: table,
+        rowId: snapKey.slice(table.length + 1),
+        op: "DELETE",
+        oldRow: previous,
+        newRow: null,
+        changedAt: new Date(),
+      });
+      found = true;
+    }
+    return found;
   }
 
   private async pollChangeTracking(): Promise<boolean> {

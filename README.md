@@ -4,13 +4,17 @@ Rowtruth keeps an agent's memory true to the database row it came from.
 
 The app declares which memories depend on which rows. When a linked source record changes, Rowtruth retires those memories and records why. Before the agent answers, it reads the live record. A plan change in `subscriptions` can retire "customer is on the monthly plan" even though nobody mentioned the upgrade in a conversation.
 
-Rowtruth sits above a small adapter interface: observe changes, and read the live record. Postgres is the default adapter. MongoDB, SQL Server, and Cassandra adapters keep the same memory behavior, with the change feed each database actually supports.
+Rowtruth sits above a small adapter interface: observe changes, and read the live record. Postgres is the default adapter. MongoDB, SQL Server, and Cassandra adapters keep the same memory behavior, with the change feed each database actually supports. One Rowtruth instance can watch several of those sources at the same time.
 
 This version uses:
 
 - TypeScript
-- A `subscriptions` record in Postgres, MongoDB, SQL Server, or Cassandra
-- A simple in-process memory store (plain tables in memory; no Mem0 account)
+- Declared tables or collections in Postgres, MongoDB, SQL Server, or Cassandra
+- Record links that name the source, then the table or collection, then the row id
+- A memory log stored in a Postgres database the customer already runs, or in process when no memory pool is given
+- Source rows that stay in their home database
+
+A Supabase project is one Postgres source among others. Live reads honor that project's RLS when the app supplies a role or JWT claims. LISTEN needs a session or direct URL.
 
 ## Requirements
 
@@ -88,11 +92,27 @@ await rowtruth.startWatching();
 const live = await rowtruth.liveRead("subscriptions", "1");
 ```
 
-The existing constructor still accepts a Postgres `pool` and `connectionString`.
+The existing constructor still accepts a Postgres `pool` and `connectionString`. Pass `sources` to watch several adapters in one memory. Pass `memoryPool` to keep facts, links, and retirements in a Postgres database the customer already runs.
+
+```ts
+const rowtruth = new Rowtruth({
+  sources: [
+    { id: "billing", adapter: postgresAdapter },
+    { id: "profiles", adapter: mongoAdapter },
+  ],
+  memoryPool: pool,
+  scope: { tenantId: "acme", userId: "agent-1" },
+});
+await rowtruth.declareTable("profiles", "profiles");
+```
 
 ### Postgres
 
 Change detection: a trigger writes `row_changes` and `NOTIFY`s `rowtruth_changes`. Rowtruth `LISTEN`s, drains the change table, and retires linked memories.
+
+Reads and writes can use a pooled URL. `LISTEN` needs a session or direct URL. If `connectionString` points at a transaction pooler such as port 6543, pass `listenConnectionString`.
+
+If the source is Supabase Postgres, pass the app's role or JWT claims so existing RLS policies apply. Rowtruth does not invent a second policy language. Optional Realtime or `POST /v1/wakeup` can wake the watcher. The live read is still the backstop.
 
 ```bash
 export DATABASE_URL=postgres://ubuntu:ubuntu@127.0.0.1:5432/rowtruth
@@ -196,6 +216,7 @@ const tool = new AgentMemoryTool(rowtruth);
 
 // 1. Save a fact linked to a record
 const saved = await tool.saveFact("Customer acme is on the monthly plan", {
+  source: "postgres",
   table: "subscriptions",
   rowId: "1",
 });
@@ -233,11 +254,17 @@ await tool.saveFacts([
 ]);
 ```
 
-`saveFact` also accepts several records when one fact depends on all of them. A change to one of those rows retires that fact. `saveFacts` stores several facts in one memory; a change to one row retires only the facts tied to that row.
+`saveFact` also accepts several records when one fact depends on all of them. A change to one of those rows retires that fact. `saveFacts` stores several facts in one memory; a change to one source row retires only the facts tied to that row.
 
-`checkFreshness` and `lookupFacts` accept one record or a list. The live read is still the backstop if a change feed has not retired the fact yet.
+`checkFreshness` and `lookupFacts` accept one record or a list. Freshness names the source, when it was read, and whether that source's feed can lag. The live read is still the backstop if a change feed has not retired the fact yet.
 
-The same calls work with the MongoDB, SQL Server, and Cassandra adapters. Pass that adapter into `Rowtruth` instead of a Postgres pool.
+The same calls work with the MongoDB, SQL Server, and Cassandra adapters. Pass that adapter into `Rowtruth` instead of a Postgres pool. One instance can take several sources.
+
+The same six calls are available over HTTP at `/v1/saveFact`, `/v1/saveFacts`, `/v1/lookupFacts`, `/v1/explainRetirement`, `/v1/checkFreshness`, and `/v1/writeRecord`. Rowtruth does not auto-generate REST or GraphQL over source tables.
+
+The host app supplies tenant or user scope. Rowtruth does not add login, OAuth, MFA, or SSO.
+
+When a fact retires, Rowtruth can call `onRetirement` or POST a narrow notice with the fact id, row, reason, and time.
 
 How the library is structured, how adapters retire memories, and how to add the next feature without breaking the live-read rule: [docs/agent-development.md](docs/agent-development.md).
 
@@ -284,6 +311,8 @@ On the page:
 9. Check freshness before trusting a fact: the page shows whether the linked row changed, the live plan, and the retirement reason
 10. Write a row through Rowtruth and read the receipt: the new plan plus the memories that write retired
 11. Save a two-row memory, change only acme, then look up both: acme’s fact is retired and beta’s fact stays live
+12. If two databases are running, save one fact per source, change only the Postgres plan, and confirm the other source's fact stays live
+13. Open the operator view of facts, links, retirements, and the last live read per source
 
 Reset demo restores the monthly records and the original memories for the selected database.
 

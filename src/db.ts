@@ -46,6 +46,16 @@ export async function applySchema(pool: pg.Pool): Promise<void> {
 
 export async function resetDatabase(pool: pg.Pool): Promise<void> {
   await pool.query("TRUNCATE row_changes, subscriptions RESTART IDENTITY CASCADE");
+  const memory = await pool.query(
+    `SELECT 1 FROM information_schema.tables WHERE table_name = 'rowtruth_memories'`,
+  );
+  if (memory.rowCount) {
+    await pool.query(`
+      TRUNCATE rowtruth_retirements, rowtruth_links, rowtruth_facts,
+               rowtruth_memories, rowtruth_last_reads
+      RESTART IDENTITY
+    `);
+  }
 }
 
 export async function pingDatabase(pool: pg.Pool): Promise<boolean> {
@@ -89,8 +99,10 @@ export function mapChange(row: pg.QueryResultRow): RowChange {
   };
 }
 
+type Queryable = Pick<pg.Pool, "query">;
+
 export async function readSubscriptionByCustomer(
-  pool: pg.Pool,
+  pool: Queryable,
   customerId: string,
 ): Promise<SubscriptionRow | null> {
   const result = await pool.query(
@@ -103,7 +115,7 @@ export async function readSubscriptionByCustomer(
 }
 
 export async function updateSubscriptionById(
-  pool: pg.Pool,
+  pool: Queryable,
   rowId: string,
   patch: { plan?: string; status?: string },
 ): Promise<SubscriptionRow> {
@@ -126,7 +138,7 @@ export async function updateSubscriptionById(
 }
 
 export async function readSubscriptionById(
-  pool: pg.Pool,
+  pool: Queryable,
   rowId: string,
 ): Promise<SubscriptionRow | null> {
   const result = await pool.query(

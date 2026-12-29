@@ -1,7 +1,9 @@
 import cassandra from "cassandra-driver";
+import { assertIdent, quoteCassandraIdent } from "../ident.js";
 import type { RecordPatch, RowChange, SubscriptionRow } from "../types.js";
 import { ChangeBuffer, startInterval } from "./change-buffer.js";
 import {
+  mapGenericRecord,
   mapSubscriptionFields,
   parseJsonRecord,
   rowsEqual,
@@ -16,6 +18,7 @@ export type CassandraAdapterOptions = {
   localDataCenter?: string;
   keyspace?: string;
   pollIntervalMs?: number;
+  sourceId?: string;
 };
 
 /**
@@ -27,11 +30,14 @@ export type CassandraAdapterOptions = {
 export class CassandraAdapter implements DatabaseAdapter {
   readonly kind = "cassandra" as const;
   readonly changeFeed = "cassandra-change-log+poll" as const;
+  readonly sourceId: string;
+  readonly feedCanLag = true;
 
   private readonly contactPoints: string[];
   private readonly localDataCenter: string;
   private readonly keyspace: string;
   private readonly pollIntervalMs: number;
+  private readonly declared = new Set<string>(["subscriptions"]);
   private client: cassandra.Client | null = null;
   private watching = false;
   private stopPoll: (() => void) | null = null;
@@ -47,6 +53,15 @@ export class CassandraAdapter implements DatabaseAdapter {
       options.localDataCenter?.trim() || cassandraLocalDataCenter();
     this.keyspace = options.keyspace?.trim() || cassandraKeyspace();
     this.pollIntervalMs = options.pollIntervalMs ?? 250;
+    this.sourceId = options.sourceId?.trim() || "cassandra";
+  }
+
+  declaredTables(): string[] {
+    return [...this.declared];
+  }
+
+  async declareTable(table: string): Promise<void> {
+    this.declared.add(assertIdent(table, "table"));
   }
 
   async ping(): Promise<boolean> {
@@ -110,8 +125,17 @@ export class CassandraAdapter implements DatabaseAdapter {
     table: string,
     rowId: string,
   ): Promise<SubscriptionRow | null> {
+    this.requireDeclared(table);
     if (table !== "subscriptions") {
-      throw new Error(`Cassandra adapter reads subscriptions, not ${table}`);
+      const client = await this.connect();
+      const result = await client.execute(
+        `SELECT * FROM ${quoteCassandraIdent(table)} WHERE id = ?`,
+        [rowId],
+        { prepare: true },
+      );
+      return result.rows[0]
+        ? mapGenericRecord(cassandraRowToRecord(result.rows[0]))
+        : null;
     }
     const client = await this.connect();
     const result = await client.execute(
@@ -128,8 +152,9 @@ export class CassandraAdapter implements DatabaseAdapter {
     rowId: string,
     patch: RecordPatch,
   ): Promise<SubscriptionRow> {
+    this.requireDeclared(table);
     if (table !== "subscriptions") {
-      throw new Error(`Cassandra adapter writes subscriptions, not ${table}`);
+      return this.updateGeneric(table, rowId, patch);
     }
     if (patch.plan == null && patch.status == null) {
       throw new Error("A record update needs a plan or status");
@@ -191,7 +216,10 @@ export class CassandraAdapter implements DatabaseAdapter {
 
   async drainChanges(): Promise<RowChange[]> {
     await this.pollChanges();
-    return this.buffer.drain();
+    return this.buffer.drain().map((change) => ({
+      ...change,
+      source: change.source ?? this.sourceId,
+    }));
   }
 
   async observeRecord(
@@ -331,10 +359,117 @@ export class CassandraAdapter implements DatabaseAdapter {
     await client.batch(queries, { prepare: true, logged: true });
   }
 
+  private requireDeclared(table: string): void {
+    if (!this.declared.has(table)) {
+      throw new Error(
+        `Table ${table} is not declared on source ${this.sourceId}. Declare it before watching or reading.`,
+      );
+    }
+  }
+
+  private async updateGeneric(
+    table: string,
+    rowId: string,
+    patch: RecordPatch,
+  ): Promise<SubscriptionRow> {
+    const current = await this.readRecord(table, rowId);
+    if (!current) {
+      throw new Error(`No ${table} row ${rowId}`);
+    }
+    const fields: Record<string, unknown> = {
+      ...(current.fields ?? {}),
+      ...(patch.fields ?? {}),
+    };
+    if (patch.plan != null) {
+      fields.plan = patch.plan;
+    }
+    if (patch.status != null) {
+      fields.status = patch.status;
+    }
+    const columns = Object.keys(fields).filter((key) => key !== "id");
+    if (columns.length === 0) {
+      throw new Error("A record update needs a plan, status, or fields");
+    }
+    const client = await this.connect();
+    const assignments = columns.map(
+      (column) => `${quoteCassandraIdent(column)} = ?`,
+    );
+    await client.execute(
+      `UPDATE ${quoteCassandraIdent(table)} SET ${assignments.join(", ")} WHERE id = ?`,
+      [...columns.map((column) => fields[column]), rowId],
+      { prepare: true },
+    );
+    const next = await this.readRecord(table, rowId);
+    if (!next) {
+      throw new Error(`No ${table} row ${rowId} after write`);
+    }
+    return next;
+  }
+
   private async pollChanges(): Promise<boolean> {
     const fromLog = await this.pollChangeLog();
     const fromLive = await this.pollLiveRows();
-    return fromLog || fromLive;
+    let fromDeclared = false;
+    for (const table of this.declared) {
+      if (table === "subscriptions") {
+        continue;
+      }
+      if (await this.pollGenericTable(table)) {
+        fromDeclared = true;
+      }
+    }
+    return fromLog || fromLive || fromDeclared;
+  }
+
+  private async pollGenericTable(table: string): Promise<boolean> {
+    const client = await this.connect();
+    const result = await client.execute(
+      `SELECT * FROM ${quoteCassandraIdent(table)}`,
+    );
+    const seen = new Set<string>();
+    let found = false;
+    for (const raw of result.rows) {
+      const row = mapGenericRecord(cassandraRowToRecord(raw));
+      const rowId = String(row.id);
+      const snapKey = `${table}\0${rowId}`;
+      seen.add(snapKey);
+      const next = snapshotRow(row);
+      const previous = this.snapshots.get(snapKey) ?? null;
+      if (!previous) {
+        this.snapshots.set(snapKey, next);
+        continue;
+      }
+      if (!rowsEqual(previous, next)) {
+        this.snapshots.set(snapKey, next);
+        this.buffer.push({
+          source: this.sourceId,
+          tableName: table,
+          rowId,
+          op: "UPDATE",
+          oldRow: previous,
+          newRow: next,
+          changedAt: new Date(),
+        });
+        found = true;
+      }
+    }
+    for (const [snapKey, previous] of this.snapshots) {
+      if (!snapKey.startsWith(`${table}\0`) || seen.has(snapKey)) {
+        continue;
+      }
+      this.snapshots.delete(snapKey);
+      this.buffer.push({
+        source: this.sourceId,
+        tableName: table,
+        rowId: snapKey.slice(table.length + 1),
+        op: "DELETE",
+        oldRow: previous,
+        newRow: null,
+        changedAt: new Date(),
+      });
+      found = true;
+    }
+    return found;
   }
 
   private async pollChangeLog(): Promise<boolean> {
@@ -452,6 +587,18 @@ export class CassandraAdapter implements DatabaseAdapter {
       const row = mapCassandraRow(raw);
       this.snapshots.set(String(row.id), snapshotRow(row));
     }
+    for (const table of this.declared) {
+      if (table === "subscriptions") {
+        continue;
+      }
+      const generic = await client.execute(
+        `SELECT * FROM ${quoteCassandraIdent(table)}`,
+      );
+      for (const raw of generic.rows) {
+        const row = mapGenericRecord(cassandraRowToRecord(raw));
+        this.snapshots.set(`${table}\0${String(row.id)}`, snapshotRow(row));
+      }
+    }
   }
 
   private async nextId(): Promise<string> {
@@ -516,4 +663,12 @@ function mapCassandraRow(row: cassandra.types.Row): SubscriptionRow {
     status: row.get("status"),
     updatedAt: row.get("updated_at"),
   });
+}
+
+function cassandraRowToRecord(row: cassandra.types.Row): Record<string, unknown> {
+  const record: Record<string, unknown> = {};
+  for (const key of row.keys()) {
+    record[key] = row.get(key);
+  }
+  return record;
 }
