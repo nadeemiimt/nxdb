@@ -8,7 +8,11 @@ import {
   resetDatabase,
 } from "../src/db.js";
 import { Rowtruth } from "../src/rowtruth.js";
-import { runAdapterPassCondition, runLiveReadBackstop } from "./adapter-support.js";
+import {
+  runAdapterPassCondition,
+  runLiveReadBackstop,
+  runWriteReceipt,
+} from "./adapter-support.js";
 
 const TEST_DATABASE_URL =
   process.env.ROWTRUTH_TEST_DATABASE_URL?.trim() ||
@@ -77,6 +81,21 @@ describe("Postgres adapter", () => {
     });
     expect(result.livePlan).toBe("annual");
     expect(result.memoryStillActive).toBe(true);
+    await adapter.close();
+  });
+
+  it("returns a write receipt with the live value and retired memories", async () => {
+    if (!available) {
+      return;
+    }
+    const adapter = new PostgresAdapter({
+      pool,
+      connectionString: TEST_DATABASE_URL,
+    });
+    await runWriteReceipt({
+      adapter,
+      insert: (customerId, plan) => insertSubscription(pool, customerId, plan),
+    });
     await adapter.close();
   });
 

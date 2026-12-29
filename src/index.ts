@@ -1,4 +1,5 @@
 export { SupportAgent } from "./agent.js";
+export { AgentMemoryTool } from "./agent-tools.js";
 export {
   CassandraAdapter,
   MongoAdapter,
@@ -22,15 +23,24 @@ export {
 } from "./db.js";
 export { MemoryStore } from "./memory-store.js";
 export { checkPassCondition } from "./pass.js";
-export { retirementReason } from "./reason.js";
+export { liveChangeReason, retirementReason } from "./reason.js";
 export { Rowtruth } from "./rowtruth.js";
 export type {
   AgentAnswer,
   AgentContext,
+  FactLookup,
+  FreshnessCheck,
+  FreshnessRecord,
   LiveRead,
   Memory,
+  MemoryFact,
+  ObservedRecord,
+  RecordPatch,
+  RecordRef,
   Retirement,
+  RetirementExplanation,
   RowChange,
   RowLink,
   SubscriptionRow,
+  WriteReceipt,
 } from "./types.js";

@@ -1,5 +1,5 @@
 import sql from "mssql";
-import type { RowChange, SubscriptionRow } from "../types.js";
+import type { RecordPatch, RowChange, SubscriptionRow } from "../types.js";
 import { ChangeBuffer, startInterval } from "./change-buffer.js";
 import { mapSubscriptionFields, snapshotRow } from "./mapping.js";
 import type { ChangeListener, DatabaseAdapter } from "./types.js";
@@ -132,6 +132,37 @@ export class SqlServerAdapter implements DatabaseAdapter {
          WHERE id = @id`,
       );
     return result.recordset[0] ? mapSqlRow(result.recordset[0]) : null;
+  }
+
+  async updateRecord(
+    table: string,
+    rowId: string,
+    patch: RecordPatch,
+  ): Promise<SubscriptionRow> {
+    if (table !== "subscriptions") {
+      throw new Error(`SQL Server adapter writes subscriptions, not ${table}`);
+    }
+    if (patch.plan == null && patch.status == null) {
+      throw new Error("A record update needs a plan or status");
+    }
+    const pool = await this.connect();
+    const result = await pool
+      .request()
+      .input("id", sql.Int, Number(rowId))
+      .input("plan", sql.NVarChar, patch.plan ?? null)
+      .input("status", sql.NVarChar, patch.status ?? null)
+      .query(
+        `UPDATE dbo.subscriptions
+         SET [plan] = COALESCE(@plan, [plan]),
+             [status] = COALESCE(@status, [status]),
+             updated_at = SYSUTCDATETIME()
+         OUTPUT INSERTED.id, INSERTED.customer_id, INSERTED.[plan], INSERTED.[status], INSERTED.updated_at
+         WHERE id = @id`,
+      );
+    if (!result.recordset[0]) {
+      throw new Error(`No subscriptions row ${rowId}`);
+    }
+    return mapSqlRow(result.recordset[0]);
   }
 
   async readSubscriptionByCustomer(

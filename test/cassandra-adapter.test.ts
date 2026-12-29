@@ -4,6 +4,7 @@ import { Rowtruth } from "../src/rowtruth.js";
 import {
   runAdapterPassCondition,
   runLiveReadBackstop,
+  runWriteReceipt,
   waitForRetirement,
 } from "./adapter-support.js";
 
@@ -59,6 +60,19 @@ describe("Cassandra adapter", () => {
     });
     expect(result.livePlan).toBe("annual");
     expect(result.memoryStillActive).toBe(true);
+  });
+
+  it("returns a write receipt with the live value and retired memories", async () => {
+    const adapter = await openAdapter("rowtruth_cass_receipt");
+    if (!adapter) {
+      console.warn("Skipping Cassandra write-receipt test: cannot reach Cassandra.");
+      return;
+    }
+    opened.push(adapter);
+    await runWriteReceipt({
+      adapter,
+      insert: (customerId, plan) => adapter.insertSubscription(customerId, plan),
+    });
   });
 
   it("polls the live row when a writer skips the change log", async () => {

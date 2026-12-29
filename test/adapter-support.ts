@@ -74,6 +74,51 @@ export async function runAdapterPassCondition(input: {
   }
 }
 
+export async function runWriteReceipt(input: {
+  adapter: DatabaseAdapter;
+  insert: (customerId: string, plan: string) => Promise<{ id: number | string }>;
+}): Promise<void> {
+  const rowtruth = new Rowtruth({ adapter: input.adapter });
+  await rowtruth.startWatching();
+  try {
+    const acme = await input.insert("acme", "monthly");
+    const beta = await input.insert("beta", "monthly");
+    await waitForInsertCatchUp(rowtruth, String(acme.id));
+    await waitForInsertCatchUp(rowtruth, String(beta.id));
+
+    await rowtruth.saveFact("Customer acme is on the monthly plan", {
+      table: "subscriptions",
+      rowId: String(acme.id),
+    });
+    const betaMemory = await rowtruth.saveFact(
+      "Customer beta is on the monthly plan",
+      { table: "subscriptions", rowId: String(beta.id) },
+    );
+
+    const receipt = await rowtruth.writeRecord(
+      "subscriptions",
+      String(acme.id),
+      { plan: "annual" },
+    );
+    if (receipt.row.plan !== "annual") {
+      throw new Error(`Write receipt live plan was ${receipt.row.plan}`);
+    }
+    if (receipt.retiredMemories.length === 0) {
+      throw new Error("Write receipt did not name the retired memory");
+    }
+    if (!/plan monthly → annual/.test(receipt.retiredMemories[0]?.reason ?? "")) {
+      throw new Error(
+        `Unexpected receipt reason: ${receipt.retiredMemories[0]?.reason}`,
+      );
+    }
+    if (rowtruth.store.getMemory(betaMemory.id)?.status !== "active") {
+      throw new Error("Write retired a memory tied to a different row");
+    }
+  } finally {
+    await rowtruth.stopWatching();
+  }
+}
+
 export async function runLiveReadBackstop(input: {
   adapter: DatabaseAdapter;
   insert: (customerId: string, plan: string) => Promise<{ id: number | string }>;
