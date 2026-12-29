@@ -1,11 +1,6 @@
 import type pg from "pg";
-import {
-  applySchema,
-  createListenClient,
-  mapChange,
-  readSubscriptionByCustomer,
-  readSubscriptionById,
-} from "./db.js";
+import { PostgresAdapter } from "./adapters/postgres.js";
+import type { DatabaseAdapter } from "./adapters/types.js";
 import { MemoryStore } from "./memory-store.js";
 import { retirementReason } from "./reason.js";
 import type {
@@ -17,31 +12,31 @@ import type {
 } from "./types.js";
 
 export type RowtruthOptions = {
-  pool: pg.Pool;
-  connectionString: string;
+  adapter?: DatabaseAdapter;
+  pool?: pg.Pool;
+  connectionString?: string;
   store?: MemoryStore;
 };
 
 /**
- * Watches declared Postgres rows, retires dependent memories when those rows
- * change, and reads the live row before the agent answers.
+ * Watches declared source records, retires dependent memories when those
+ * records change, and reads the live record before the agent answers.
+ * Postgres remains the default adapter; MongoDB, SQL Server, and Cassandra
+ * sit behind the same interface.
  */
 export class Rowtruth {
   readonly store: MemoryStore;
-  private readonly pool: pg.Pool;
-  private readonly connectionString: string;
-  private listenClient: pg.Client | null = null;
+  readonly adapter: DatabaseAdapter;
   private drainChain: Promise<void> = Promise.resolve();
   private watching = false;
 
   constructor(options: RowtruthOptions) {
-    this.pool = options.pool;
-    this.connectionString = options.connectionString;
+    this.adapter = resolveAdapter(options);
     this.store = options.store ?? new MemoryStore();
   }
 
   async migrate(): Promise<void> {
-    await applySchema(this.pool);
+    await this.adapter.migrate();
   }
 
   remember(
@@ -63,21 +58,16 @@ export class Rowtruth {
     if (this.watching) {
       return;
     }
-    this.listenClient = await createListenClient(this.connectionString);
-    this.listenClient.on("notification", () => {
+    await this.adapter.startWatching(() => {
       void this.catchUp();
     });
-    await this.listenClient.query("LISTEN rowtruth_changes");
     this.watching = true;
     await this.catchUp();
   }
 
   async stopWatching(): Promise<void> {
     this.watching = false;
-    if (this.listenClient) {
-      await this.listenClient.end();
-      this.listenClient = null;
-    }
+    await this.adapter.stopWatching();
   }
 
   /** Drain unprocessed row changes and retire linked memories. */
@@ -94,7 +84,7 @@ export class Rowtruth {
     if (table !== "subscriptions") {
       throw new Error(`Rowtruth v1 only reads subscriptions, not ${table}`);
     }
-    const row = await readSubscriptionById(this.pool, rowId);
+    const row = await this.adapter.readRecord(table, rowId);
     return {
       table,
       rowId,
@@ -115,7 +105,7 @@ export class Rowtruth {
       await this.catchUp();
     }
 
-    const liveRow = await readSubscriptionByCustomer(this.pool, customerId);
+    const liveRow = await this.adapter.readSubscriptionByCustomer(customerId);
     const live: LiveRead = {
       table: "subscriptions",
       rowId: liveRow ? String(liveRow.id) : "",
@@ -136,33 +126,10 @@ export class Rowtruth {
   }
 
   private async drainOnce(): Promise<Retirement[]> {
-    const client = await this.pool.connect();
+    const pending = await this.adapter.drainChanges();
     const recorded: Retirement[] = [];
-    try {
-      await client.query("BEGIN");
-      const pending = await client.query(
-        `SELECT id, table_name, row_id, op, old_row, new_row, changed_at
-         FROM row_changes
-         WHERE processed_at IS NULL
-         ORDER BY id
-         FOR UPDATE SKIP LOCKED`,
-      );
-
-      for (const raw of pending.rows) {
-        const change = mapChange(raw);
-        recorded.push(...this.applyChange(change));
-        await client.query(
-          `UPDATE row_changes SET processed_at = now() WHERE id = $1`,
-          [change.id],
-        );
-      }
-
-      await client.query("COMMIT");
-    } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
-    } finally {
-      client.release();
+    for (const change of pending) {
+      recorded.push(...this.applyChange(change));
     }
     return recorded;
   }
@@ -176,4 +143,19 @@ export class Rowtruth {
       change.id,
     );
   }
+}
+
+function resolveAdapter(options: RowtruthOptions): DatabaseAdapter {
+  if (options.adapter) {
+    return options.adapter;
+  }
+  if (options.pool && options.connectionString) {
+    return new PostgresAdapter({
+      pool: options.pool,
+      connectionString: options.connectionString,
+    });
+  }
+  throw new Error(
+    "Rowtruth needs an adapter, or a Postgres pool and connectionString",
+  );
 }

@@ -2,12 +2,14 @@
 
 Rowtruth keeps an agent's memory true to the database row it came from.
 
-The app declares which memories depend on which rows. When a linked Postgres row changes, Rowtruth retires those memories and records why. Before the agent answers, it reads the live row. A plan change in `subscriptions` can retire "customer is on the monthly plan" even though nobody mentioned the upgrade in a conversation.
+The app declares which memories depend on which rows. When a linked source record changes, Rowtruth retires those memories and records why. Before the agent answers, it reads the live record. A plan change in `subscriptions` can retire "customer is on the monthly plan" even though nobody mentioned the upgrade in a conversation.
 
-This first version uses:
+Rowtruth sits above a small adapter interface: observe changes, and read the live record. Postgres is the default adapter. MongoDB, SQL Server, and Cassandra adapters keep the same memory behavior, with the change feed each database actually supports.
+
+This version uses:
 
 - TypeScript
-- A Postgres `subscriptions` table
+- A `subscriptions` record in Postgres, MongoDB, SQL Server, or Cassandra
 - A simple in-process memory store (plain tables in memory; no Mem0 account)
 
 ## Requirements
@@ -66,7 +68,98 @@ npm test
 npm run demo
 ```
 
-`npm test` always runs the in-process unit tests. The pass-condition tests need Postgres. If the test database is unreachable, those tests skip and the README requirement above still applies.
+`npm test` always runs the in-process unit tests. Database tests skip when that database is unreachable. Postgres remains required for the CLI demo and the web demo.
+
+## Database adapters
+
+`Rowtruth` talks to a `DatabaseAdapter`. The adapter reads the live record and reports changes. The live read is still the backstop if a change feed lags.
+
+```ts
+import { MongoAdapter, Rowtruth } from "./src/index.js";
+
+const adapter = new MongoAdapter({
+  url: "mongodb://127.0.0.1:27017/?replicaSet=rs0",
+  dbName: "rowtruth",
+});
+const rowtruth = new Rowtruth({ adapter });
+await rowtruth.migrate();
+await rowtruth.startWatching();
+const live = await rowtruth.liveRead("subscriptions", "1");
+```
+
+The existing constructor still accepts a Postgres `pool` and `connectionString`.
+
+### Postgres
+
+Change detection: a trigger writes `row_changes` and `NOTIFY`s `rowtruth_changes`. Rowtruth `LISTEN`s, drains the change table, and retires linked memories.
+
+```bash
+export DATABASE_URL=postgres://ubuntu:ubuntu@127.0.0.1:5432/rowtruth
+npm test
+```
+
+If `ROWTRUTH_TEST_DATABASE_URL` or `DATABASE_URL` is unset, tests use `postgres://ubuntu:ubuntu@127.0.0.1:5432/rowtruth_test`.
+
+### MongoDB
+
+Change detection: change streams when the deployment is a replica set. A standalone `mongod` cannot open a change stream, so the adapter polls the live collection. Polling can miss intermediate values between ticks, and memories stay active until the next poll or `catchUp`. The live read still returns the current document.
+
+Replica set example:
+
+```bash
+mongod --replSet rs0 --bind_ip 127.0.0.1 --dbpath /data/mongodb
+mongosh --eval 'rs.initiate({_id:"rs0", members:[{_id:0, host:"127.0.0.1:27017"}]})'
+export MONGO_URL='mongodb://127.0.0.1:27017/?replicaSet=rs0'
+npm test
+```
+
+Standalone fallback example:
+
+```bash
+mongod --bind_ip 127.0.0.1 --port 27018 --dbpath /data/mongodb-standalone
+export MONGO_STANDALONE_URL='mongodb://127.0.0.1:27018'
+npm test
+```
+
+### SQL Server
+
+Change detection: Change Tracking. The adapter polls `CHANGETABLE`; SQL Server does not push Postgres-style notifications. Last-seen snapshots supply the old and new field values used in the retirement reason. If Change Tracking retention expires, the adapter compares live rows with those snapshots.
+
+SQL Server needs a password that meets its policy. Tests default to `sa` / `Rowtruth_Test1` on `127.0.0.1:1433`.
+
+```bash
+export SQLSERVER_SERVER=127.0.0.1
+export SQLSERVER_USER=sa
+export SQLSERVER_PASSWORD='Rowtruth_Test1'
+export SQLSERVER_DATABASE=rowtruth_test
+npm test
+```
+
+Until the next poll or `catchUp`, a changed row can leave a linked memory active. The live read still returns the current row.
+
+### Cassandra
+
+Cassandra has no `LISTEN`/`NOTIFY` and no built-in row-change feed like Postgres. This adapter does not pretend otherwise.
+
+- Writers that use the adapter helpers append a `row_changes` log row in the same application path.
+- The adapter polls that log.
+- A live-row poll also runs, so a raw CQL update that skipped the log is eventually seen.
+
+Limits that can leave a memory stale until the next poll or `catchUp`:
+
+- Cassandra does not notify Rowtruth when a row changes.
+- A write that skips the change log is invisible until the live-row poll.
+- Two updates between polls collapse into one observed change.
+- The live read is still the answer backstop.
+
+```bash
+# Cassandra 5 needs Java 11 or 17
+./bin/cassandra -f
+export CASSANDRA_CONTACT_POINTS=127.0.0.1
+export CASSANDRA_LOCAL_DC=datacenter1
+export CASSANDRA_KEYSPACE=rowtruth_test
+npm test
+```
 
 The demo:
 

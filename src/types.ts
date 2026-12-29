@@ -26,7 +26,7 @@ export type Retirement = {
 };
 
 export type SubscriptionRow = {
-  id: number;
+  id: number | string;
   customerId: string;
   plan: string;
   status: string;
