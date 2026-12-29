@@ -10,15 +10,29 @@
   <body>
     <header class="top">
       <p class="eyebrow">Rowtruth demo</p>
-      <h1>Same customer. Two agents. One live row.</h1>
+      <h1>Same customer. Two agents. One live record.</h1>
       <p class="lede">
-        Change the subscription in Postgres outside any conversation. Ask the
-        support agent with Rowtruth off, then with it on. The live plan on this
-        page always comes from the database.
+        Pick a database, change the subscription outside any conversation, then
+        ask the support agent with Rowtruth off and on. The live plan on this
+        page always comes from the selected database.
       </p>
     </header>
 
     <main>
+      <section class="panel picker" aria-labelledby="database-heading">
+        <div class="panel-head">
+          <h2 id="database-heading">Database</h2>
+          <p class="hint" id="database-feed">Postgres</p>
+        </div>
+        <div class="button-row" id="database-picker" role="radiogroup" aria-label="Database type">
+          <button type="button" class="db-choice" data-database="postgres" aria-pressed="true">Postgres</button>
+          <button type="button" class="db-choice" data-database="mongodb" aria-pressed="false">MongoDB</button>
+          <button type="button" class="db-choice" data-database="sqlserver" aria-pressed="false">SQL Server</button>
+          <button type="button" class="db-choice" data-database="cassandra" aria-pressed="false">Cassandra</button>
+        </div>
+        <p class="unavailable" id="unavailable" hidden></p>
+      </section>
+
       <section class="panel live" aria-labelledby="live-heading">
         <div class="panel-head">
           <h2 id="live-heading">Current plan in Postgres</h2>
@@ -38,7 +52,7 @@
             <dd id="live-status">—</dd>
           </div>
           <div>
-            <dt>Row updated</dt>
+            <dt>Record updated</dt>
             <dd id="live-updated">—</dd>
           </div>
         </dl>
@@ -53,6 +67,21 @@
             </button>
           </div>
         </div>
+      </section>
+
+      <section class="panel pipeline" aria-labelledby="pipeline-heading">
+        <h2 id="pipeline-heading">Behind the scenes</h2>
+        <p class="hint" id="pipeline-hint">
+          Change the plan or ask the agent to watch the write, the stored
+          record, the change notice, and the memory update.
+        </p>
+        <ol class="pipeline-steps" id="pipeline-steps">
+          <li data-step="write"><span>1</span><div><strong>Write goes to the database</strong><p>Waiting for a plan change.</p></div></li>
+          <li data-step="stored"><span>2</span><div><strong>The record is stored</strong><p>Waiting for the live record.</p></div></li>
+          <li data-step="change"><span>3</span><div><strong>The change is noticed</strong><p>Notify or poll, depending on the database.</p></div></li>
+          <li data-step="memory"><span>4</span><div><strong>Memory is refreshed or retired</strong><p>Rowtruth updates linked memory before the answer.</p></div></li>
+          <li data-step="answer"><span>5</span><div><strong>The agent answers</strong><p>Tool off can stay stale. Tool on reads live.</p></div></li>
+        </ol>
       </section>
 
       <section class="panel ask" aria-labelledby="ask-heading">
@@ -93,7 +122,7 @@
         </article>
         <article class="answer-card on" id="answer-on" hidden>
           <p class="badge">Tool on</p>
-          <h2>Reads the live row</h2>
+          <h2>Reads the live record</h2>
           <p class="answer-text" id="on-text"></p>
           <p class="meta" id="on-meta"></p>
           <div class="reason" id="on-reason" hidden>
@@ -107,7 +136,7 @@
         <article class="panel">
           <h2>Memory with the tool off</h2>
           <p class="hint">
-            This store never hears about the row change, so the original plan
+            This store never hears about the record change, so the original plan
             stays active.
           </p>
           <ul id="off-memories" class="memory-list"></ul>
@@ -115,8 +144,8 @@
         <article class="panel">
           <h2>Memory with the tool on</h2>
           <p class="hint">
-            Rowtruth retires a memory when its linked subscriptions row changes,
-            and records why.
+            Rowtruth retires a memory when its linked subscriptions record
+            changes, and records why.
           </p>
           <ul id="on-memories" class="memory-list"></ul>
           <div id="retirements"></div>

@@ -16,7 +16,8 @@ This version uses:
 
 - Node.js 20 or newer for the demo (`npm run demo` and `npm run demo:web`)
 - Node.js 22 or newer for `npm test` (Vitest 5 wants Node 22+)
-- A local Postgres database
+- A local Postgres database for the CLI demo
+- Optional local MongoDB, SQL Server, or Cassandra if you want those choices in the web demo
 
 ### Ubuntu
 
@@ -68,7 +69,7 @@ npm test
 npm run demo
 ```
 
-`npm test` always runs the in-process unit tests. Database tests skip when that database is unreachable. Postgres remains required for the CLI demo and the web demo.
+`npm test` always runs the in-process unit tests. Database tests skip when that database is unreachable. Postgres remains required for the CLI demo. The web demo starts even if some databases are down; a missing database is reported on the page.
 
 ## Database adapters
 
@@ -183,7 +184,9 @@ The live read is the backstop if the change stream has not retired the memory ye
 
 ## Web demo
 
-The browser demo shows the same customer with Rowtruth off and on.
+The browser demo shows the same customer with Rowtruth off and on. A database picker switches among Postgres, MongoDB, SQL Server, and Cassandra. The Behind the scenes panel animates the write, the stored record, the change notice or poll, and the memory retirement.
+
+Start the databases you want to try. Postgres is the default. MongoDB change streams need a replica set; a standalone `mongod` uses the poll fallback. SQL Server uses Change Tracking. Cassandra uses the change log plus a live-row poll.
 
 ```bash
 npm install
@@ -202,14 +205,24 @@ Then open [http://127.0.0.1:3850](http://127.0.0.1:3850).
 
 If the browser shows JSON like `{"message":"Route GET:/ not found","error":"Not Found","statusCode":404}`, another app is listening on that port. Start Rowtruth on a free port with `PORT=3850` and open that URL.
 
+Default connection points, all overridable with the adapter environment variables above:
+
+- Postgres: `DATABASE_URL` or `postgres://ubuntu:ubuntu@127.0.0.1:5432/rowtruth`
+- MongoDB: `MONGO_URL` or `mongodb://127.0.0.1:27017/?replicaSet=rs0`, then `MONGO_STANDALONE_URL` or port `27018`
+- SQL Server: `127.0.0.1:1433`, user `sa`, password `Rowtruth_Test1`, database `rowtruth`
+- Cassandra: `127.0.0.1`, datacenter `datacenter1`, keyspace `rowtruth`
+
 On the page:
 
-1. Read the current plan from Postgres (starts as `monthly` for customer `acme`)
-2. Change the plan outside any conversation, for example monthly to annual
-3. Ask the support agent with the tool off: it answers from the old memory and can still say monthly
-4. Ask with the tool on: the linked memory is retired, the agent reads the live row, and the answer is the new plan, with the retirement reason
+1. Choose Postgres, MongoDB, SQL Server, or Cassandra
+2. If that database is not running, the page says so and does not invent a plan or an answer
+3. Read the current plan (starts as `monthly` for customer `acme`)
+4. Change the plan outside any conversation, for example monthly to annual
+5. Watch Behind the scenes: the write, the stored record, the change event or poll, and the memory retirement
+6. Ask the support agent with the tool off: it answers from the old memory and can still say monthly
+7. Ask with the tool on: the linked memory is retired, the agent reads the live record, and the answer is the new plan, with the retirement reason
 
-Reset demo restores the monthly row and the original memories.
+Reset demo restores the monthly record and the original memories for the selected database.
 
 After the plan is changed to annual, the live Postgres plan is annual, the tool-off memory still says monthly, and the tool-on memory is retired:
 

@@ -3,6 +3,7 @@ const els = {
   livePlan: document.getElementById("live-plan"),
   liveStatus: document.getElementById("live-status"),
   liveUpdated: document.getElementById("live-updated"),
+  liveHeading: document.getElementById("live-heading"),
   offMemories: document.getElementById("off-memories"),
   onMemories: document.getElementById("on-memories"),
   retirements: document.getElementById("retirements"),
@@ -19,6 +20,36 @@ const els = {
   form: document.getElementById("ask-form"),
   question: document.getElementById("question"),
   reset: document.getElementById("reset"),
+  unavailable: document.getElementById("unavailable"),
+  databaseFeed: document.getElementById("database-feed"),
+  pipelineHint: document.getElementById("pipeline-hint"),
+  pipelineSteps: document.getElementById("pipeline-steps"),
+};
+
+let currentDatabase = "postgres";
+let animationToken = 0;
+
+const PIPELINE_DEFAULTS = {
+  write: {
+    title: "Write goes to the database",
+    detail: "Waiting for a plan change.",
+  },
+  stored: {
+    title: "The record is stored",
+    detail: "Waiting for the live record.",
+  },
+  change: {
+    title: "The change is noticed",
+    detail: "Notify or poll, depending on the database.",
+  },
+  memory: {
+    title: "Memory is refreshed or retired",
+    detail: "Rowtruth updates linked memory before the answer.",
+  },
+  answer: {
+    title: "The agent answers",
+    detail: "Tool off can stay stale. Tool on reads live.",
+  },
 };
 
 function setStatus(message) {
@@ -68,13 +99,37 @@ function renderMemories(list, memories) {
   }
 }
 
+function renderDatabases(state) {
+  currentDatabase = state.database;
+  for (const button of document.querySelectorAll("[data-database]")) {
+    const selected = button.dataset.database === state.database;
+    button.setAttribute("aria-pressed", selected ? "true" : "false");
+    const info = (state.databases || []).find(
+      (entry) => entry.id === button.dataset.database,
+    );
+    button.classList.toggle("down", Boolean(info && !info.available));
+  }
+}
+
 function renderState(state) {
+  renderDatabases(state);
+  els.liveHeading.textContent = `Current plan in ${state.databaseLabel}`;
+  els.databaseFeed.textContent = state.changeSummary;
   els.customer.textContent = state.customerId;
   els.livePlan.textContent = state.livePlan ?? "none";
   els.liveStatus.textContent = state.liveStatus ?? "none";
   els.liveUpdated.textContent = state.liveUpdatedAt ?? "none";
   renderMemories(els.offMemories, state.toolOffMemories);
   renderMemories(els.onMemories, state.toolOnMemories);
+
+  const unavailable = !state.available;
+  els.unavailable.hidden = !unavailable;
+  els.unavailable.textContent = unavailable
+    ? state.unavailableReason || `${state.databaseLabel} is not running.`
+    : "";
+  els.pipelineHint.textContent = unavailable
+    ? `${state.databaseLabel} is not running, so the demo will not invent a result.`
+    : state.changeSummary;
 
   els.retirements.replaceChildren();
   if (state.retirements.length) {
@@ -87,9 +142,15 @@ function renderState(state) {
       els.retirements.append(p);
     }
   }
+
+  if (state.pipeline?.length) {
+    void playPipeline(state.pipeline);
+  } else if (!unavailable) {
+    resetPipeline();
+  }
 }
 
-function renderAnswers(answers) {
+function renderAnswers(answers, databaseLabel) {
   els.answers.hidden = false;
   els.answerOff.hidden = true;
   els.answerOn.hidden = true;
@@ -102,7 +163,7 @@ function renderAnswers(answers) {
       els.answerOff.classList.toggle("fresh", !answer.stale);
       els.offText.textContent = answer.answer;
       els.offMeta.textContent = answer.stale
-        ? "Source: stored memory. This answer does not match the live Postgres plan."
+        ? `Source: stored memory. This answer does not match the live ${databaseLabel} plan.`
         : "Source: stored memory.";
     }
     if (answer.mode === "on") {
@@ -111,7 +172,7 @@ function renderAnswers(answers) {
       els.answerOn.classList.toggle("fresh", !answer.stale);
       els.onText.textContent = answer.answer;
       const liveBits = [
-        "Source: live subscriptions row",
+        "Source: live subscriptions record",
         answer.livePlan ? `live plan ${answer.livePlan}` : null,
         answer.liveReadAt ? `read at ${answer.liveReadAt}` : null,
       ].filter(Boolean);
@@ -126,15 +187,95 @@ function renderAnswers(answers) {
   }
 }
 
+function restorePipelineCopy() {
+  for (const item of els.pipelineSteps.querySelectorAll("li")) {
+    item.classList.remove("active", "done");
+    const defaults = PIPELINE_DEFAULTS[item.dataset.step];
+    const title = item.querySelector("strong");
+    const detail = item.querySelector("p");
+    if (defaults && title) {
+      title.textContent = defaults.title;
+    }
+    if (defaults && detail) {
+      detail.textContent = defaults.detail;
+    }
+  }
+}
+
+function resetPipeline() {
+  animationToken += 1;
+  restorePipelineCopy();
+}
+
+async function playPipeline(steps) {
+  const token = ++animationToken;
+  restorePipelineCopy();
+  for (const step of steps) {
+    if (token !== animationToken) {
+      return;
+    }
+    const item = els.pipelineSteps.querySelector(`[data-step="${step.id}"]`);
+    if (!item) {
+      continue;
+    }
+    item.classList.add("active");
+    const title = item.querySelector("strong");
+    const detail = item.querySelector("p");
+    if (title) {
+      title.textContent = step.label;
+    }
+    if (detail) {
+      detail.textContent = step.detail;
+    }
+    await wait(450);
+    if (token !== animationToken) {
+      return;
+    }
+    item.classList.remove("active");
+    item.classList.add("done");
+  }
+}
+
+function wait(ms) {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
 async function refresh() {
   const state = await api("/api/state");
   renderState(state);
 }
 
+document.querySelectorAll("[data-database]").forEach((button) => {
+  button.addEventListener("click", async () => {
+    setBusy(true);
+    setStatus(`Switching to ${button.textContent}…`);
+    try {
+      const state = await api("/api/database", {
+        method: "POST",
+        body: JSON.stringify({ database: button.dataset.database }),
+      });
+      els.answers.hidden = true;
+      resetPipeline();
+      renderState(state);
+      setStatus(
+        state.available
+          ? `${state.databaseLabel} is selected.`
+          : state.unavailableReason,
+      );
+    } catch (error) {
+      setStatus(error.message);
+    } finally {
+      setBusy(false);
+    }
+  });
+});
+
 document.querySelectorAll("[data-plan]").forEach((button) => {
   button.addEventListener("click", async () => {
     setBusy(true);
-    setStatus("Writing the new plan to Postgres…");
+    setStatus("Writing the new plan…");
     try {
       const state = await api("/api/plan", {
         method: "POST",
@@ -142,7 +283,7 @@ document.querySelectorAll("[data-plan]").forEach((button) => {
       });
       renderState(state);
       setStatus(
-        `Postgres now has customer ${state.customerId} on the ${state.livePlan} plan.`,
+        `${state.databaseLabel} now has customer ${state.customerId} on the ${state.livePlan} plan.`,
       );
     } catch (error) {
       setStatus(error.message);
@@ -166,7 +307,7 @@ els.form.addEventListener("submit", async (event) => {
       }),
     });
     renderState(result.state);
-    renderAnswers(result.answers);
+    renderAnswers(result.answers, result.state.databaseLabel);
     setStatus("Answered.");
   } catch (error) {
     setStatus(error.message);
@@ -182,7 +323,12 @@ els.reset.addEventListener("click", async () => {
     const state = await api("/api/reset", { method: "POST", body: "{}" });
     renderState(state);
     els.answers.hidden = true;
-    setStatus("Demo reset: customer acme is on the monthly plan.");
+    resetPipeline();
+    setStatus(
+      state.available
+        ? `Demo reset: customer acme is on the monthly plan in ${state.databaseLabel}.`
+        : state.unavailableReason,
+    );
   } catch (error) {
     setStatus(error.message);
   } finally {
