@@ -64,4 +64,58 @@ describe("web demo session", () => {
       await session.stop();
     }
   });
+
+  it("lets a person save, look up, check freshness, write with a receipt, and keep a two-row memory", async () => {
+    if (!postgresAvailable) {
+      return;
+    }
+
+    const session = new DemoSession(pool, TEST_DATABASE_URL);
+    await session.start();
+
+    try {
+      await session.saveFact("Customer acme prefers email receipts", ["acme"]);
+      const lookup = await session.lookupFacts(["acme"]);
+      expect(lookup.lookup.liveFacts.some((fact) => /email receipts/.test(fact.text))).toBe(
+        true,
+      );
+      expect(lookup.lookup.records[0]?.plan).toBe("monthly");
+
+      const freshBefore = await session.checkFreshness(["acme"]);
+      expect(freshBefore.freshness.changed).toBe(false);
+      expect(freshBefore.freshness.records[0]?.plan).toBe("monthly");
+
+      await session.saveTwoRowMemory();
+      const receipt = await session.writePlan("acme", "annual");
+      expect(receipt.receipt.plan).toBe("annual");
+      expect(receipt.receipt.retiredMemories.length).toBeGreaterThan(0);
+      expect(receipt.receipt.retiredMemories[0]?.reason).toMatch(
+        /plan monthly → annual/,
+      );
+
+      const freshness = await session.checkFreshness(["acme"]);
+      expect(freshness.freshness.changed).toBe(true);
+      expect(freshness.freshness.records[0]?.plan).toBe("annual");
+      expect(freshness.freshness.records[0]?.retirementReasons[0]).toMatch(
+        /plan monthly → annual/,
+      );
+
+      const both = await session.lookupFacts(["acme", "beta"]);
+      expect(
+        both.lookup.retiredFacts.some((fact) =>
+          /Customer acme is on the monthly plan/.test(fact.text),
+        ),
+      ).toBe(true);
+      expect(
+        both.lookup.liveFacts.some((fact) =>
+          /Customer beta is on the monthly plan/.test(fact.text),
+        ),
+      ).toBe(true);
+      expect(both.lookup.records.find((record) => record.customerId === "beta")?.plan).toBe(
+        "monthly",
+      );
+    } finally {
+      await session.stop();
+    }
+  });
 });

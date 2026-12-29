@@ -86,11 +86,51 @@ export class DemoHub {
     });
   }
 
-  async changePlan(plan: string): Promise<DemoState> {
+  async changePlan(plan: string, customerId?: string): Promise<DemoState> {
     return this.enqueue(async () => {
       const session = this.requireSession();
-      await session.changePlan(plan);
+      await session.changePlan(plan, customerId);
       return this.snapshot();
+    });
+  }
+
+  async saveFact(text: string, customers: string[]): Promise<DemoState> {
+    return this.enqueue(async () => {
+      const session = this.requireSession();
+      await session.saveFact(text, customers);
+      return this.snapshot();
+    });
+  }
+
+  async saveTwoRowMemory(): Promise<DemoState> {
+    return this.enqueue(async () => {
+      const session = this.requireSession();
+      await session.saveTwoRowMemory();
+      return this.snapshot();
+    });
+  }
+
+  async lookupFacts(customers: string[]) {
+    return this.enqueue(async () => {
+      const session = this.requireSession();
+      const result = await session.lookupFacts(customers);
+      return { ...result, state: await this.snapshot() };
+    });
+  }
+
+  async checkFreshness(customers: string[]) {
+    return this.enqueue(async () => {
+      const session = this.requireSession();
+      const result = await session.checkFreshness(customers);
+      return { ...result, state: await this.snapshot() };
+    });
+  }
+
+  async writePlan(customerId: string, plan: string) {
+    return this.enqueue(async () => {
+      const session = this.requireSession();
+      const result = await session.writePlan(customerId, plan);
+      return { ...result, state: await this.snapshot() };
     });
   }
 
@@ -149,8 +189,10 @@ export class DemoHub {
         liveStatus: null,
         liveUpdatedAt: null,
         subscriptionId: null,
+        records: [],
         toolOffMemories: [],
         toolOnMemories: [],
+        agentFacts: [],
         retirements: [],
         pipeline: [],
         databases: this.databases,

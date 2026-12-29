@@ -3,6 +3,14 @@ const els = {
   livePlan: document.getElementById("live-plan"),
   liveStatus: document.getElementById("live-status"),
   liveUpdated: document.getElementById("live-updated"),
+  betaPlan: document.getElementById("beta-plan"),
+  factText: document.getElementById("fact-text"),
+  saveFact: document.getElementById("save-fact"),
+  saveMulti: document.getElementById("save-multi"),
+  agentFacts: document.getElementById("agent-facts"),
+  agentResult: document.getElementById("agent-result"),
+  agentResultTitle: document.getElementById("agent-result-title"),
+  agentResultBody: document.getElementById("agent-result-body"),
   liveHeading: document.getElementById("live-heading"),
   offMemories: document.getElementById("off-memories"),
   onMemories: document.getElementById("on-memories"),
@@ -74,6 +82,64 @@ async function api(path, options) {
   return body;
 }
 
+function selectedCustomers(name) {
+  return [...document.querySelectorAll(`input[name="${name}"]:checked`)].map(
+    (input) => input.value,
+  );
+}
+
+function customersFromChoice(choice) {
+  return choice === "both" ? ["acme", "beta"] : [choice];
+}
+
+function renderFacts(list, facts) {
+  list.replaceChildren();
+  if (!facts.length) {
+    const empty = document.createElement("li");
+    empty.textContent = "No facts stored.";
+    list.append(empty);
+    return;
+  }
+  for (const fact of facts) {
+    const item = document.createElement("li");
+    const pill = document.createElement("span");
+    pill.className = `status-pill ${fact.status}`;
+    pill.textContent = fact.status;
+    const text = document.createElement("div");
+    text.textContent = fact.text;
+    const meta = document.createElement("div");
+    meta.textContent = `Tied to ${fact.customers.join(", ") || "no row"}`;
+    item.append(pill, text, meta);
+    if (fact.retireReason) {
+      const reason = document.createElement("div");
+      reason.textContent = fact.retireReason;
+      item.append(reason);
+    }
+    list.append(item);
+  }
+}
+
+function showResult(title, lines) {
+  els.agentResult.hidden = false;
+  els.agentResultTitle.textContent = title;
+  els.agentResultBody.replaceChildren();
+  for (const line of lines) {
+    const p = document.createElement("p");
+    p.textContent = line;
+    els.agentResultBody.append(p);
+  }
+}
+
+function factLines(facts, empty) {
+  if (!facts.length) {
+    return [empty];
+  }
+  return facts.map((fact) => {
+    const reason = fact.retireReason ? ` Reason: ${fact.retireReason}` : "";
+    return `${fact.status}: ${fact.text} (${fact.customers.join(", ")}).${reason}`;
+  });
+}
+
 function renderMemories(list, memories) {
   list.replaceChildren();
   if (!memories.length) {
@@ -119,8 +185,11 @@ function renderState(state) {
   els.livePlan.textContent = state.livePlan ?? "none";
   els.liveStatus.textContent = state.liveStatus ?? "none";
   els.liveUpdated.textContent = state.liveUpdatedAt ?? "none";
+  const beta = (state.records || []).find((record) => record.customerId === "beta");
+  els.betaPlan.textContent = beta?.plan ?? "none";
   renderMemories(els.offMemories, state.toolOffMemories);
   renderMemories(els.onMemories, state.toolOnMemories);
+  renderFacts(els.agentFacts, state.agentFacts || []);
 
   const unavailable = !state.available;
   els.unavailable.hidden = !unavailable;
@@ -277,13 +346,17 @@ document.querySelectorAll("[data-plan]").forEach((button) => {
     setBusy(true);
     setStatus("Writing the new plan…");
     try {
+      const customer = button.dataset.customer || "acme";
       const state = await api("/api/plan", {
         method: "POST",
-        body: JSON.stringify({ plan: button.dataset.plan }),
+        body: JSON.stringify({ plan: button.dataset.plan, customer }),
       });
       renderState(state);
+      const record = (state.records || []).find(
+        (entry) => entry.customerId === customer,
+      );
       setStatus(
-        `${state.databaseLabel} now has customer ${state.customerId} on the ${state.livePlan} plan.`,
+        `${state.databaseLabel} now has customer ${customer} on the ${record?.plan ?? state.livePlan} plan.`,
       );
     } catch (error) {
       setStatus(error.message);
@@ -323,10 +396,11 @@ els.reset.addEventListener("click", async () => {
     const state = await api("/api/reset", { method: "POST", body: "{}" });
     renderState(state);
     els.answers.hidden = true;
+    els.agentResult.hidden = true;
     resetPipeline();
     setStatus(
       state.available
-        ? `Demo reset: customer acme is on the monthly plan in ${state.databaseLabel}.`
+        ? `Demo reset: customers acme and beta are on the monthly plan in ${state.databaseLabel}.`
         : state.unavailableReason,
     );
   } catch (error) {
@@ -334,6 +408,148 @@ els.reset.addEventListener("click", async () => {
   } finally {
     setBusy(false);
   }
+});
+
+els.saveFact.addEventListener("click", async () => {
+  const customers = selectedCustomers("fact-customer");
+  if (!customers.length) {
+    setStatus("Pick acme, beta, or both before saving a fact.");
+    return;
+  }
+  setBusy(true);
+  setStatus("Saving the fact…");
+  try {
+    const state = await api("/api/fact", {
+      method: "POST",
+      body: JSON.stringify({ text: els.factText.value, customers }),
+    });
+    renderState(state);
+    showResult("Saved fact", [
+      els.factText.value.trim() || "Saved a fact linked to the selected rows.",
+      `Linked to ${customers.join(", ")}.`,
+    ]);
+    setStatus("Fact saved.");
+  } catch (error) {
+    setStatus(error.message);
+  } finally {
+    setBusy(false);
+  }
+});
+
+els.saveMulti.addEventListener("click", async () => {
+  setBusy(true);
+  setStatus("Saving a two-row memory…");
+  try {
+    const state = await api("/api/fact/multi", { method: "POST", body: "{}" });
+    renderState(state);
+    showResult("Two-row memory saved", [
+      "One memory now holds a fact for acme and a fact for beta.",
+      "Change only one customer, then look up both rows.",
+    ]);
+    setStatus("Two-row memory saved.");
+  } catch (error) {
+    setStatus(error.message);
+  } finally {
+    setBusy(false);
+  }
+});
+
+document.querySelectorAll("[data-lookup]").forEach((button) => {
+  button.addEventListener("click", async () => {
+    setBusy(true);
+    setStatus("Looking up live facts…");
+    try {
+      const result = await api("/api/lookup", {
+        method: "POST",
+        body: JSON.stringify({
+          customers: customersFromChoice(button.dataset.lookup),
+        }),
+      });
+      renderState(result.state);
+      const lines = [
+        ...result.lookup.records.map(
+          (record) =>
+            `Live ${record.customerId} row ${record.rowId}: plan ${record.plan ?? "none"}, read at ${record.readAt}.`,
+        ),
+        "Live facts:",
+        ...factLines(result.lookup.liveFacts, "No live facts."),
+        "Retired facts:",
+        ...factLines(result.lookup.retiredFacts, "No retired facts."),
+      ];
+      showResult("Live fact lookup", lines);
+      setStatus("Lookup finished.");
+    } catch (error) {
+      setStatus(error.message);
+    } finally {
+      setBusy(false);
+    }
+  });
+});
+
+document.querySelectorAll("[data-freshness]").forEach((button) => {
+  button.addEventListener("click", async () => {
+    setBusy(true);
+    setStatus("Checking freshness…");
+    try {
+      const result = await api("/api/freshness", {
+        method: "POST",
+        body: JSON.stringify({
+          customers: customersFromChoice(button.dataset.freshness),
+        }),
+      });
+      renderState(result.state);
+      const lines = [
+        result.freshness.changed
+          ? "A linked row changed."
+          : "No linked row changed.",
+        ...result.freshness.records.map((record) => {
+          const reasons = record.retirementReasons.length
+            ? ` Reason: ${record.retirementReasons.join(" ")}`
+            : "";
+          return `${record.customerId} changed: ${record.changed ? "yes" : "no"}. Live plan ${record.plan ?? "none"}.${reasons}`;
+        }),
+      ];
+      showResult("Freshness check", lines);
+      setStatus("Freshness check finished.");
+    } catch (error) {
+      setStatus(error.message);
+    } finally {
+      setBusy(false);
+    }
+  });
+});
+
+document.querySelectorAll("[data-write-customer]").forEach((button) => {
+  button.addEventListener("click", async () => {
+    setBusy(true);
+    setStatus("Writing the row through Rowtruth…");
+    try {
+      const result = await api("/api/write", {
+        method: "POST",
+        body: JSON.stringify({
+          customer: button.dataset.writeCustomer,
+          plan: button.dataset.writePlan,
+        }),
+      });
+      renderState(result.state);
+      const retired = result.receipt.retiredMemories.length
+        ? result.receipt.retiredMemories.map(
+            (retirement) =>
+              `Retired "${retirement.memoryText}": ${retirement.reason}`,
+          )
+        : ["No memories were retired by this write."];
+      showResult("Write receipt", [
+        `Customer ${result.receipt.customerId} row ${result.receipt.rowId} is now plan ${result.receipt.plan}.`,
+        `Written at ${result.receipt.writtenAt}.`,
+        ...retired,
+      ]);
+      setStatus("Write receipt ready.");
+    } catch (error) {
+      setStatus(error.message);
+    } finally {
+      setBusy(false);
+    }
+  });
 });
 
 refresh().catch((error) => {
