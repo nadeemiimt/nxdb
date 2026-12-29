@@ -16,9 +16,13 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "cassandra-driver": "^4.10.0",
+    "mongodb": "^8.0.0",
+    "mssql": "^12.8.9",
     "pg": "^8.23.1"
   },
   "devDependencies": {
+    "@types/mssql": "^12.3.2",
     "@types/node": "^26.6.12",
     "@types/pg": "^8.23.1",
     "tsx": "^4.23.16",

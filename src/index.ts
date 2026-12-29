@@ -1,5 +1,16 @@
 export { SupportAgent } from "./agent.js";
 export {
+  CassandraAdapter,
+  MongoAdapter,
+  PostgresAdapter,
+  SqlServerAdapter,
+} from "./adapters/index.js";
+export type {
+  AdapterKind,
+  ChangeFeedKind,
+  DatabaseAdapter,
+} from "./adapters/index.js";
+export {
   applySchema,
   changePlanOutsideConversation,
   createPool,

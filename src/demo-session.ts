@@ -45,7 +45,7 @@ export type DemoState = {
   livePlan: string | null;
   liveStatus: string | null;
   liveUpdatedAt: string | null;
-  subscriptionId: number | null;
+  subscriptionId: number | string | null;
   toolOffMemories: DemoMemoryView[];
   toolOnMemories: DemoMemoryView[];
   retirements: Array<{
