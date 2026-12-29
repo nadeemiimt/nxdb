@@ -2,8 +2,10 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { readFile } from "node:fs/promises";
 import { extname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DemoSession, isDemoPlan } from "../demo-session.js";
-import { createPool, databaseUrl, pingDatabase } from "../db.js";
+import { isDemoDatabase } from "../demo-backend.js";
+import { DemoHub } from "../demo-hub.js";
+import { isDemoPlan } from "../demo-session.js";
+import { createPool, databaseUrl } from "../db.js";
 
 const PORT = Number(process.env.PORT?.trim() || "3847");
 const PUBLIC_DIR = fileURLToPath(new URL("../../public", import.meta.url));
@@ -20,21 +22,11 @@ const MIME: Record<string, string> = {
 async function main(): Promise<void> {
   const connectionString = databaseUrl();
   const pool = createPool(connectionString);
-
-  if (!(await pingDatabase(pool))) {
-    console.error(
-      `Cannot reach Postgres at ${connectionString}. Set DATABASE_URL to a local database and retry.`,
-    );
-    process.exitCode = 1;
-    await pool.end();
-    return;
-  }
-
-  const session = new DemoSession(pool, connectionString);
-  await session.start();
+  const hub = new DemoHub(pool, connectionString);
+  await hub.start();
 
   const server = createServer((req, res) => {
-    void handle(req, res, session);
+    void handle(req, res, hub);
   });
 
   server.listen(PORT, "0.0.0.0", () => {
@@ -43,7 +35,7 @@ async function main(): Promise<void> {
 
   const shutdown = async () => {
     server.close();
-    await session.stop();
+    await hub.stop();
     await pool.end();
     process.exit(0);
   };
@@ -58,13 +50,31 @@ async function main(): Promise<void> {
 async function handle(
   req: IncomingMessage,
   res: ServerResponse,
-  session: DemoSession,
+  hub: DemoHub,
 ): Promise<void> {
   try {
     const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "127.0.0.1"}`);
 
+    if (req.method === "GET" && url.pathname === "/api/databases") {
+      sendJson(res, 200, { databases: await hub.listDatabases() });
+      return;
+    }
+
     if (req.method === "GET" && url.pathname === "/api/state") {
-      sendJson(res, 200, await session.getState());
+      sendJson(res, 200, await hub.getState());
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/database") {
+      const body = await readJson(req);
+      const database = typeof body.database === "string" ? body.database : "";
+      if (!isDemoDatabase(database)) {
+        sendJson(res, 400, {
+          error: "Database must be postgres, mongodb, sqlserver, or cassandra.",
+        });
+        return;
+      }
+      sendJson(res, 200, await hub.select(database));
       return;
     }
 
@@ -75,7 +85,7 @@ async function handle(
         sendJson(res, 400, { error: "Plan must be monthly or annual." });
         return;
       }
-      sendJson(res, 200, await session.changePlan(plan));
+      sendJson(res, 200, await hub.changePlan(plan));
       return;
     }
 
@@ -91,12 +101,12 @@ async function handle(
         sendJson(res, 400, { error: "Question is too long." });
         return;
       }
-      sendJson(res, 200, await session.ask(question, mode));
+      sendJson(res, 200, await hub.ask(question, mode));
       return;
     }
 
     if (req.method === "POST" && url.pathname === "/api/reset") {
-      sendJson(res, 200, await session.reset());
+      sendJson(res, 200, await hub.reset());
       return;
     }
 
@@ -108,7 +118,8 @@ async function handle(
     sendJson(res, 405, { error: "Method not allowed." });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unexpected error";
-    sendJson(res, 500, { error: message });
+    const status = /not running/i.test(message) ? 503 : 500;
+    sendJson(res, status, { error: message });
   }
 }
 
