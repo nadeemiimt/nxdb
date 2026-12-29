@@ -7,7 +7,7 @@ import { DemoHub } from "../demo-hub.js";
 import { isDemoPlan } from "../demo-session.js";
 import { createPool, databaseUrl } from "../db.js";
 
-const PORT = Number(process.env.PORT?.trim() || "3847");
+const PORT = readPort(process.env.PORT);
 const PUBLIC_DIR = fileURLToPath(new URL("../../public", import.meta.url));
 const MAX_BODY_BYTES = 8_192;
 
@@ -23,15 +23,15 @@ async function main(): Promise<void> {
   const connectionString = databaseUrl();
   const pool = createPool(connectionString);
   const hub = new DemoHub(pool, connectionString);
+  console.log(`Starting Rowtruth demo on port ${PORT}...`);
   await hub.start();
 
   const server = createServer((req, res) => {
     void handle(req, res, hub);
   });
 
-  server.listen(PORT, "0.0.0.0", () => {
-    console.log(`Rowtruth demo: http://127.0.0.1:${PORT}`);
-  });
+  await listen(server, PORT);
+  console.log(`Rowtruth demo: http://127.0.0.1:${PORT}`);
 
   const shutdown = async () => {
     server.close();
@@ -170,6 +170,31 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
     "Cache-Control": "no-store",
   });
   res.end(payload);
+}
+
+function readPort(raw: string | undefined): number {
+  const value = raw?.trim();
+  if (!value) {
+    return 3847;
+  }
+  const port = Number(value);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error(`PORT must be an integer from 1 to 65535, not ${value}`);
+  }
+  return port;
+}
+
+function listen(
+  server: ReturnType<typeof createServer>,
+  port: number,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, "0.0.0.0", () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
 }
 
 main().catch((error) => {

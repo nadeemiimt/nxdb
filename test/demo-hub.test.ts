@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, it } from "vitest";
+import { probeDatabases } from "../src/demo-backend.js";
 import { DemoHub } from "../src/demo-hub.js";
 import { createPool, databaseUrl } from "../src/db.js";
 
@@ -68,5 +69,30 @@ describe("web demo database picker", () => {
     expect(state.livePlan).toBeNull();
     expect(state.unavailableReason).toMatch(/not running/i);
     await expect(hub.changePlan("annual")).rejects.toThrow(/not running/i);
+  });
+
+  it("marks unreachable MongoDB quickly instead of waiting on the default driver timeout", async () => {
+    const previousMongo = process.env.MONGO_URL;
+    const previousStandalone = process.env.MONGO_STANDALONE_URL;
+    process.env.MONGO_URL = "mongodb://127.0.0.1:27999/?replicaSet=rs0";
+    process.env.MONGO_STANDALONE_URL = "mongodb://127.0.0.1:27998";
+    const started = Date.now();
+    try {
+      const listed = await probeDatabases();
+      const mongo = listed.find((entry) => entry.id === "mongodb");
+      expect(mongo?.available).toBe(false);
+      expect(Date.now() - started).toBeLessThan(8000);
+    } finally {
+      if (previousMongo == null) {
+        delete process.env.MONGO_URL;
+      } else {
+        process.env.MONGO_URL = previousMongo;
+      }
+      if (previousStandalone == null) {
+        delete process.env.MONGO_STANDALONE_URL;
+      } else {
+        process.env.MONGO_STANDALONE_URL = previousStandalone;
+      }
+    }
   });
 });

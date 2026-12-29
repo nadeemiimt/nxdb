@@ -13,7 +13,7 @@ export function databaseUrl(fallback = DEFAULT_DATABASE_URL): string {
 }
 
 export function createPool(connectionString = databaseUrl()): pg.Pool {
-  return new Pool({ connectionString });
+  return new Pool({ connectionString, connectionTimeoutMillis: 2000 });
 }
 
 export async function createListenClient(
