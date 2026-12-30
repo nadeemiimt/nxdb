@@ -21,8 +21,10 @@ Source rows stay in the database the customer already runs. Rowtruth stores fact
 | `src/rowtruth.ts` | Core: watch several sources, catch up, live read, save facts, freshness, write receipt |
 | `src/agent-tools.ts` | Agent-facing wrapper around those calls |
 | `src/http-api.ts` | Small `/v1` HTTP API for the six agent calls |
+| `src/mcp.ts`, `src/mcp-stdio.ts`, `src/mcp-http.ts`, `src/mcp-server.ts` | MCP server: tools, stdio, Streamable HTTP |
 | `src/credentials.ts` | Database user/password checks for the optional auth gate |
 | `src/memory-limits.ts` | Caps for facts, retirements, and last reads kept in RAM |
+| `src/fact-usage.ts` | Use counts, retention score, and next-fact prediction |
 | `src/memory-store.ts` | Memories, facts, source-qualified links, retirements |
 | `src/durable-store.ts` | Durable memory log in a Postgres database the customer already runs. Pass a `logId` when two Rowtruth instances share that database |
 | `clients/python`, `clients/go`, `clients/java` | HTTP clients for hosts that cannot import the Node library |
@@ -66,6 +68,33 @@ Process memory grows if every fact stays in RAM. The agent path is:
 5. Do not copy the whole fact history into the agent process.
 
 Default caps: 256 active facts, 64 retired facts, 64 retirement records, 32 last live reads. Override with `memoryLimits`. Without a durable log, an evicted active fact is gone from that process. Source rows are never the thing being capped; they stay in the customer database. The live read still wins.
+
+### What stays in RAM
+
+Keep facts that are frequent or recent. Evict the rest under the caps.
+
+Each fact has `useCount` and `lastUsedAt` in process memory. `saveFact`, `lookupFacts`, `checkFreshness`, and `explainRetirement` count as a use. Score:
+
+```
+score = useCount + 1 / (1 + minutes since last use)
+```
+
+`MemoryStore.evict` drops the lowest scores first until the active and retired caps hold. Ties drop the older last use, then the older `createdAt`. Retirement records and last live reads still drop oldest first. Use counts are not written to Postgres. A restart starts the counts at zero. `loadWorkingSet` still loads the newest facts on startup.
+
+### Prediction and preload
+
+After `lookupFacts` or `checkFreshness`, `preloadPredictedFact` guesses the next fact. Among active facts currently in RAM, excluding the facts just returned, it picks the highest score. Ties go to the more recently used fact. The method hydrates that fact from the durable log when a memory pool is set, then live-reads its linked rows. Preload does not increment `useCount`, so a guess cannot lock itself in.
+
+Limits:
+
+- The guess looks only at RAM use counts. It does not read the conversation.
+- It can be wrong. A wrong guess only warms RAM and last-read metadata.
+- Preload is not an answer. The next lookup or freshness check still live-reads the source row before returning.
+- Facts that already left RAM are not candidates until a lookup hydrates them.
+
+### MCP
+
+`npm run mcp` starts the stdio server. `npm run mcp:http` starts Streamable HTTP on `127.0.0.1:8788/mcp`. Protocol version is `2026-07-28`. Tools are `saveFact`, `saveFacts`, `lookupFacts`, `explainRetirement`, `checkFreshness`, and `writeRecord`. Modern requests must carry `io.modelcontextprotocol/protocolVersion` and `io.modelcontextprotocol/clientCapabilities` in `_meta`. The stdio server also accepts a legacy `initialize` handshake so older hosts can launch it.
 
 ## How memories are retired
 
@@ -117,7 +146,7 @@ Do not break this:
 
 ## Agent-facing calls
 
-Use `AgentMemoryTool`, the same methods on `Rowtruth`, or the `/v1` HTTP API:
+Use `AgentMemoryTool`, the same methods on `Rowtruth`, the `/v1` HTTP API, or the MCP tools:
 
 | Call | Purpose |
 |---|---|
@@ -138,7 +167,7 @@ The operator view lists facts, links, retirements, and the last live read per so
 
 1. Keep the adapter interface small. Live read, update, observe, drain. Do not hide a lagging feed behind a fake NOTIFY.
 2. If the feature stores a new kind of memory, declare the source, table, and row. Guessed links retire the wrong facts.
-3. If the feature answers from data, live-read first. Memory is a hint, not the source of truth.
+3. If the feature answers from data, live-read first. Memory is a hint, not the source of truth. Preload may warm a predicted fact; it must not skip that live read.
 4. If a row change should retire something, retire only the facts tied to that source row, and record a reason.
 5. Add a test that fails if a stale fact is treated as live, and a test that a change to one source row leaves facts tied to other sources active.
 6. Keep Postgres, MongoDB, SQL Server, and Cassandra adapters compiling. Adapter tests skip when that database is unreachable; unit tests with `test/fake-adapter.ts` should still cover the new agent call.
@@ -153,4 +182,4 @@ npm test
 npm run typecheck
 ```
 
-`test/agent-tools.test.ts` and `test/multi-source.test.ts` cover save, lookup, retirement reason, freshness, write receipt, multi-record facts, and multi-source facts without a second database. `test/auth-memory.test.ts` covers credential checks and RAM caps. `test/clients.test.ts` runs the Python, Go, and Java clients against a local `/v1` server. Postgres tests need a local `rowtruth_test` database. Other adapter tests skip when that database is down.
+`test/agent-tools.test.ts` and `test/multi-source.test.ts` cover save, lookup, retirement reason, freshness, write receipt, multi-record facts, and multi-source facts without a second database. `test/auth-memory.test.ts` covers credential checks and RAM caps. `test/usage-predict.test.ts` covers frequent and recent retention and the preload guess. `test/mcp.test.ts` lists MCP tools and calls one, including over stdio. `test/clients.test.ts` runs the Python, Go, and Java clients against a local `/v1` server. Postgres tests need a local `rowtruth_test` database. Other adapter tests skip when that database is down.

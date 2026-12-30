@@ -14,6 +14,7 @@ This version uses:
 - A memory log stored in a Postgres database the customer already runs, or in process when no memory pool is given
 - Source rows that stay in their home database
 - Optional HTTP clients for Python, Go, and Java
+- An MCP server so an agent host can launch Rowtruth as a tool
 
 A Supabase project is one Postgres source among others. Live reads honor that project's RLS when the app supplies a role or JWT claims. LISTEN needs a session or direct URL.
 
@@ -263,6 +264,28 @@ The same calls work with the MongoDB, SQL Server, and Cassandra adapters. Pass t
 
 The same six calls are available over HTTP at `/v1/saveFact`, `/v1/saveFacts`, `/v1/lookupFacts`, `/v1/explainRetirement`, `/v1/checkFreshness`, and `/v1/writeRecord`. Rowtruth does not auto-generate REST or GraphQL over source tables.
 
+## MCP server
+
+An agent host can launch Rowtruth as an MCP server. The server follows MCP protocol `2026-07-28`: JSON-RPC, `server/discover`, per-request `_meta`, `tools/list`, and `tools/call`. The six agent operations are the tools.
+
+stdio is the transport a host launches as a subprocess:
+
+```bash
+npm run mcp
+```
+
+The host writes newline-delimited JSON-RPC to stdin and reads replies from stdout. Logs go to stderr. `DATABASE_URL` selects the Postgres source and memory log. When `ROWTRUTH_REQUIRE_CREDENTIALS=1`, the process reads `ROWTRUTH_USER` and `ROWTRUTH_PASSWORD` from the environment.
+
+Streamable HTTP is also available on localhost:
+
+```bash
+npm run mcp:http
+```
+
+That binds `http://127.0.0.1:8788/mcp`. Each POST is one JSON-RPC request. Send `MCP-Protocol-Version`, `Mcp-Method`, and, for `tools/call`, `Mcp-Name`.
+
+Older hosts that still send `initialize` can launch the stdio server. Modern hosts should send `server/discover` or call tools with `_meta`.
+
 The host app supplies tenant or user scope. Rowtruth does not add login, OAuth, MFA, or SSO.
 
 ## Secure the library and HTTP API
@@ -345,6 +368,16 @@ When an agent uses Rowtruth:
 2. Treat RAM as a working set, not the system of record.
 3. Call `lookupFacts` or `checkFreshness` before answering. Those calls hydrate the needed facts from Postgres and live-read the source row.
 4. Do not keep a private copy of every historical fact in the agent process.
+
+RAM keeps facts that are frequent or recent. Each fact tracks `useCount` and `lastUsedAt`. Save, lookup, freshness, and explain count as a use. The score is:
+
+```
+score = useCount + 1 / (1 + minutes since last use)
+```
+
+When a cap is exceeded, Rowtruth drops the lowest scores first. A fact used many times stays even after it goes idle. A fact used just now gets a recency boost of about 1. Ties drop the older last use, then the older created time. Retirement records and last live reads still drop oldest first.
+
+After a lookup or freshness check, Rowtruth predicts the next fact: among active facts in RAM that were not just used, it picks the highest score. It hydrates that fact from Postgres when a memory pool is set, and live-reads the linked rows so the working set is warm. Preload is a hint. The next `lookupFacts` or `checkFreshness` still live-reads the source row before it answers. The guess can be wrong. It does not read conversation text. Use counts live in process memory and reset on restart. On startup the durable working set still loads the newest facts; after the process runs, eviction follows the score.
 
 Default limits, applied after each persist:
 

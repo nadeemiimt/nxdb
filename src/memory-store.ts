@@ -1,4 +1,9 @@
 import { randomUUID } from "node:crypto";
+import {
+  emptyUsage,
+  factScore,
+  type FactUsage,
+} from "./fact-usage.js";
 import { resolveMemoryLimits, type MemoryLimits } from "./memory-limits.js";
 import { qualifyRecord } from "./record-ref.js";
 import type {
@@ -47,6 +52,7 @@ export class MemoryStore {
   defaultSource: string;
   scope: MemoryScope;
   limits: MemoryLimits;
+  private readonly usage = new Map<string, FactUsage>();
 
   constructor(options: MemoryStoreOptions = {}) {
     this.defaultSource = options.defaultSource?.trim() || "default";
@@ -109,12 +115,43 @@ export class MemoryStore {
       };
       this.facts.push(fact);
       memory.facts.push(fact);
+      this.touchFact(fact.id);
       for (const link of input.links) {
         this.declareQualifiedLink(memory.id, link, fact.id);
       }
     }
 
     return memory;
+  }
+
+  /** Record a use. Lookup, freshness, save, and explain all call this. */
+  touchFact(id: string): void {
+    const current = this.usageOf(id);
+    this.usage.set(id, {
+      useCount: current.useCount + 1,
+      lastUsedAt: new Date(),
+    });
+  }
+
+  touchFacts(ids: Iterable<string>): void {
+    for (const id of ids) {
+      this.touchFact(id);
+    }
+  }
+
+  usageOf(id: string): FactUsage {
+    const existing = this.usage.get(id);
+    if (existing) {
+      return { useCount: existing.useCount, lastUsedAt: new Date(existing.lastUsedAt) };
+    }
+    const fact = this.facts.find((entry) => entry.id === id);
+    const created = emptyUsage(fact?.createdAt ?? new Date(0));
+    this.usage.set(id, created);
+    return { useCount: created.useCount, lastUsedAt: new Date(created.lastUsedAt) };
+  }
+
+  scoreOf(id: string, now = Date.now()): number {
+    return factScore(this.usageOf(id), now);
   }
 
   declareLink(
@@ -284,6 +321,9 @@ export class MemoryStore {
       } else {
         this.facts.push(cloneFact(fact));
       }
+      if (!this.usage.has(fact.id)) {
+        this.usage.set(fact.id, emptyUsage(fact.createdAt));
+      }
     }
     for (const memory of this.memories) {
       memory.facts = this.facts.filter((fact) => fact.memoryId === memory.id);
@@ -318,8 +358,8 @@ export class MemoryStore {
   }
 
   /**
-   * Drop oldest retired facts, retirements, and last reads from RAM.
-   * Active facts stay until they exceed maxActiveFacts.
+   * Keep frequent and recent facts in RAM. Drop the rest under the caps.
+   * Retirements and last reads still drop oldest first.
    * Callers that configured a durable log must persist before eviction.
    */
   evict(): void {
@@ -328,6 +368,7 @@ export class MemoryStore {
     this.trimFacts("retired", this.limits.maxRetiredFacts);
     this.trimFacts("active", this.limits.maxActiveFacts);
     this.dropOrphanMemories();
+    this.dropOrphanUsage();
   }
 
   workingSetSize(): {
@@ -352,6 +393,7 @@ export class MemoryStore {
     this.links.length = 0;
     this.retirements.length = 0;
     this.lastReads.length = 0;
+    this.usage.clear();
   }
 
   scopedFacts(): MemoryFact[] {
@@ -450,9 +492,22 @@ export class MemoryStore {
   }
 
   private trimFacts(status: MemoryFact["status"], cap: number): void {
+    const now = Date.now();
     const matching = this.facts
       .filter((fact) => fact.status === status)
-      .sort((left, right) => left.createdAt.getTime() - right.createdAt.getTime());
+      .sort((left, right) => {
+        const scoreDiff = this.scoreOf(left.id, now) - this.scoreOf(right.id, now);
+        if (scoreDiff !== 0) {
+          return scoreDiff;
+        }
+        const recency =
+          this.usageOf(left.id).lastUsedAt.getTime() -
+          this.usageOf(right.id).lastUsedAt.getTime();
+        if (recency !== 0) {
+          return recency;
+        }
+        return left.createdAt.getTime() - right.createdAt.getTime();
+      });
     if (matching.length <= cap) {
       return;
     }
@@ -467,6 +522,15 @@ export class MemoryStore {
       const link = this.links[index];
       if (link && drop.has(link.factId)) {
         this.links.splice(index, 1);
+      }
+    }
+  }
+
+  private dropOrphanUsage(): void {
+    const live = new Set(this.facts.map((fact) => fact.id));
+    for (const id of this.usage.keys()) {
+      if (!live.has(id)) {
+        this.usage.delete(id);
       }
     }
   }

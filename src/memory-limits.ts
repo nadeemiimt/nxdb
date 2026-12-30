@@ -4,9 +4,12 @@
  * Live reads remain the answer backstop.
  */
 export type MemoryLimits = {
-  /** Active facts kept in RAM. Oldest active facts are dropped from RAM first. */
+  /**
+   * Active facts kept in RAM. Facts that are neither frequent nor recent
+   * are dropped first. See factScore in fact-usage.ts.
+   */
   maxActiveFacts: number;
-  /** Retired facts kept in RAM for recent explanations. */
+  /** Retired facts kept in RAM. Same frequent-and-recent score as active facts. */
   maxRetiredFacts: number;
   /** Retirement records kept in RAM. */
   maxRetirements: number;

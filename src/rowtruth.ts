@@ -7,6 +7,10 @@ import {
   type DatabaseCredentials,
 } from "./credentials.js";
 import { PostgresMemoryLog } from "./durable-store.js";
+import {
+  predictNextFact,
+  type FactPrediction,
+} from "./fact-usage.js";
 import { MemoryStore, type FactInput } from "./memory-store.js";
 import type { MemoryLimits } from "./memory-limits.js";
 import { qualifyRecord } from "./record-ref.js";
@@ -92,6 +96,7 @@ export class Rowtruth {
   private loaded = false;
   private readonly requireDatabaseCredentials: boolean;
   private readonly databaseCredentials?: DatabaseCredentials;
+  private lastPrediction: FactPrediction | null = null;
 
   constructor(options: RowtruthOptions) {
     this.sources = resolveSources(options);
@@ -159,6 +164,48 @@ export class Rowtruth {
 
   workingSetSize() {
     return this.store.workingSetSize();
+  }
+
+  /** Last preload guess, if any. Preload is a hint, not an answer. */
+  predictedFact(): FactPrediction | null {
+    return this.lastPrediction
+      ? {
+          ...this.lastPrediction,
+          lastUsedAt: new Date(this.lastPrediction.lastUsedAt),
+        }
+      : null;
+  }
+
+  /**
+   * Guess which fact will be used next and load it into RAM.
+   * Live-reads the linked rows so the working set is warm. Does not answer.
+   * The next lookup or freshness check still live-reads before returning.
+   */
+  async preloadPredictedFact(
+    excludeFactIds: Iterable<string> = [],
+  ): Promise<FactPrediction | null> {
+    this.assertAccess();
+    const prediction = predictNextFact(
+      this.store.scopedFacts(),
+      (id) => this.store.usageOf(id),
+      new Set(excludeFactIds),
+    );
+    if (!prediction) {
+      this.lastPrediction = null;
+      return null;
+    }
+    if (this.memoryLog) {
+      await this.memoryLog.hydrateFact(this.store, prediction.factId);
+    }
+    const fact = this.store.getFact(prediction.factId);
+    if (fact) {
+      for (const link of fact.links) {
+        await this.liveRead(link.table, link.rowId, link.source);
+      }
+    }
+    this.lastPrediction = prediction;
+    this.store.evict();
+    return prediction;
   }
 
   async declareTable(table: string, source?: string): Promise<void> {
@@ -293,8 +340,8 @@ export class Rowtruth {
    */
   async lookupFacts(records: RecordRef | RecordRef[]): Promise<FactLookup> {
     this.assertAccess();
-    const freshness = await this.checkFreshness(records);
-    return {
+    const freshness = await this.checkFreshness(records, { preload: false });
+    const lookup: FactLookup = {
       records: freshness.records.map((record) => ({
         source: record.source,
         table: record.table,
@@ -307,6 +354,11 @@ export class Rowtruth {
       retiredFacts: freshness.retiredFacts,
       readAt: freshness.records[0]?.readAt ?? new Date(),
     };
+    await this.preloadPredictedFact([
+      ...lookup.liveFacts.map((fact) => fact.id),
+      ...lookup.retiredFacts.map((fact) => fact.id),
+    ]);
+    return lookup;
   }
 
   /** Why an old fact or memory was retired. */
@@ -317,6 +369,7 @@ export class Rowtruth {
     }
     const fact = this.store.getFact(id);
     if (fact) {
+      this.store.touchFact(fact.id);
       return explainFact(fact, this.store.retirements);
     }
     const memory = this.store.getMemory(id);
@@ -328,6 +381,7 @@ export class Rowtruth {
     if (!retiredFact) {
       throw new Error(`Memory ${id} has no facts`);
     }
+    this.store.touchFact(retiredFact.id);
     return explainFact(retiredFact, this.store.retirements);
   }
 
@@ -337,6 +391,7 @@ export class Rowtruth {
    */
   async checkFreshness(
     records: RecordRef | RecordRef[],
+    options: { preload?: boolean } = {},
   ): Promise<FreshnessCheck> {
     this.assertAccess();
     await this.catchUp();
@@ -408,13 +463,24 @@ export class Rowtruth {
       }
     }
 
+    this.store.touchFacts([
+      ...liveFacts.map((fact) => fact.id),
+      ...retiredFacts.map((fact) => fact.id),
+    ]);
     await this.persist();
-    return {
+    const result: FreshnessCheck = {
       changed: checked.some((record) => record.changed),
       records: checked,
       liveFacts,
       retiredFacts,
     };
+    if (options.preload !== false) {
+      await this.preloadPredictedFact([
+        ...liveFacts.map((fact) => fact.id),
+        ...retiredFacts.map((fact) => fact.id),
+      ]);
+    }
+    return result;
   }
 
   /**
