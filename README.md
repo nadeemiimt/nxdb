@@ -13,6 +13,7 @@ This version uses:
 - Record links that name the source, then the table or collection, then the row id
 - A memory log stored in a Postgres database the customer already runs, or in process when no memory pool is given
 - Source rows that stay in their home database
+- Optional HTTP clients for Python, Go, and Java
 
 A Supabase project is one Postgres source among others. Live reads honor that project's RLS when the app supplies a role or JWT claims. LISTEN needs a session or direct URL.
 
@@ -226,7 +227,7 @@ const lookup = await tool.lookupFacts({ table: "subscriptions", rowId: "1" });
 // lookup.liveFacts, lookup.retiredFacts, lookup.records[0].row
 
 // 3. See why an old fact was retired
-const why = tool.explainRetirement(saved.facts[0].id);
+const why = await tool.explainRetirement(saved.facts[0].id);
 // why.reason, why.retiredAt, why.rowId
 
 // 4. Before answering, ask whether the linked row changed
@@ -263,6 +264,107 @@ The same calls work with the MongoDB, SQL Server, and Cassandra adapters. Pass t
 The same six calls are available over HTTP at `/v1/saveFact`, `/v1/saveFacts`, `/v1/lookupFacts`, `/v1/explainRetirement`, `/v1/checkFreshness`, and `/v1/writeRecord`. Rowtruth does not auto-generate REST or GraphQL over source tables.
 
 The host app supplies tenant or user scope. Rowtruth does not add login, OAuth, MFA, or SSO.
+
+## Secure the library and HTTP API
+
+Except for the web demo, a host can require the same database user and password the app already uses to connect. This is not a separate login product. When the option is on, a library call or `/v1` request without those credentials fails.
+
+```ts
+const credentials = { user: "ubuntu", password: "ubuntu" };
+const rowtruth = new Rowtruth({
+  pool,
+  connectionString,
+  requireDatabaseCredentials: true,
+  databaseCredentials: credentials,
+});
+
+await rowtruth.withCredentials(credentials, () =>
+  rowtruth.saveFact("Customer acme is on the monthly plan", {
+    table: "subscriptions",
+    rowId: "1",
+  }),
+);
+```
+
+Mount the HTTP API with the same option. Send the credentials as HTTP Basic auth:
+
+```ts
+handleMemoryApi(req, res, rowtruth, {
+  requireDatabaseCredentials: true,
+  databaseCredentials: credentials,
+});
+```
+
+`Authorization: Basic` must decode to that database user and password. A missing or wrong header returns 401. The web demo leaves this option off so local browser use stays unauthenticated.
+
+## Python, Go, and Java clients
+
+Node can import the library. Java, Go, and Python call the `/v1` HTTP API. The Node host still owns adapters, `migrate`, `declareTable`, and `startWatching`. Start a server that mounts `handleMemoryApi`, then point a client at that base URL.
+
+Python (`clients/python/rowtruth_client.py`):
+
+```python
+from rowtruth_client import RowtruthClient
+
+client = RowtruthClient("http://127.0.0.1:8787")
+# client = RowtruthClient("http://127.0.0.1:8787", user="ubuntu", password="ubuntu")
+saved = client.save_fact("Customer acme is on the monthly plan", {"table": "subscriptions", "rowId": "1"})
+lookup = client.lookup_facts({"table": "subscriptions", "rowId": "1"})
+```
+
+Go (`clients/go`):
+
+```go
+client := rowtruth.New("http://127.0.0.1:8787", "", "")
+// client := rowtruth.New("http://127.0.0.1:8787", "ubuntu", "ubuntu")
+saved, err := client.SaveFact("Customer acme is on the monthly plan", map[string]any{
+    "table": "subscriptions", "rowId": "1",
+})
+```
+
+Java (`clients/java/RowtruthClient.java`):
+
+```java
+RowtruthClient client = new RowtruthClient("http://127.0.0.1:8787");
+// RowtruthClient client = new RowtruthClient("http://127.0.0.1:8787", "ubuntu", "ubuntu");
+String saved = client.saveFact(
+    "Customer acme is on the monthly plan",
+    "{\"table\":\"subscriptions\",\"rowId\":\"1\"}"
+);
+```
+
+Each client covers `saveFact`, `saveFacts`, `lookupFacts`, `explainRetirement`, `checkFreshness`, and `writeRecord`. Pass the database user and password when the host turned credential checks on.
+
+## Bounded process memory
+
+Facts must not accumulate forever in RAM. Prefer a durable Postgres memory log and live reads.
+
+When an agent uses Rowtruth:
+
+1. Pass `memoryPool` so facts, links, and retirements live in Postgres.
+2. Treat RAM as a working set, not the system of record.
+3. Call `lookupFacts` or `checkFreshness` before answering. Those calls hydrate the needed facts from Postgres and live-read the source row.
+4. Do not keep a private copy of every historical fact in the agent process.
+
+Default limits, applied after each persist:
+
+| What stays in process | Default cap |
+|---|---|
+| Active facts | 256 |
+| Retired facts | 64 |
+| Retirement records | 64 |
+| Last live reads | 32 |
+
+```ts
+const rowtruth = new Rowtruth({
+  pool,
+  connectionString,
+  memoryPool: pool,
+  memoryLimits: { maxActiveFacts: 256, maxRetiredFacts: 64 },
+});
+```
+
+Without `memoryPool`, retired facts and last reads are still capped, but an evicted active fact cannot be reloaded. Use the durable store if the agent writes more facts than the cap. Source rows stay in their home database. The live read remains the answer backstop.
 
 When a fact retires, Rowtruth can call `onRetirement` or POST a narrow notice with the fact id, row, reason, and time.
 

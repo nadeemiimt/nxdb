@@ -21,8 +21,18 @@ export {
   pingDatabase,
   resetDatabase,
 } from "./db.js";
+export {
+  basicAuthHeader,
+  credentialsFromUrl,
+  credentialsMatch,
+  parseBasicAuth,
+} from "./credentials.js";
+export type { DatabaseCredentials } from "./credentials.js";
 export { PostgresMemoryLog } from "./durable-store.js";
 export { handleMemoryApi } from "./http-api.js";
+export type { MemoryApiOptions } from "./http-api.js";
+export { DEFAULT_MEMORY_LIMITS, resolveMemoryLimits } from "./memory-limits.js";
+export type { MemoryLimits } from "./memory-limits.js";
 export { MemoryStore } from "./memory-store.js";
 export { applyMemoryMigrations } from "./migrate-memory.js";
 export { checkPassCondition } from "./pass.js";

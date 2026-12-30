@@ -21,8 +21,11 @@ Source rows stay in the database the customer already runs. Rowtruth stores fact
 | `src/rowtruth.ts` | Core: watch several sources, catch up, live read, save facts, freshness, write receipt |
 | `src/agent-tools.ts` | Agent-facing wrapper around those calls |
 | `src/http-api.ts` | Small `/v1` HTTP API for the six agent calls |
+| `src/credentials.ts` | Database user/password checks for the optional auth gate |
+| `src/memory-limits.ts` | Caps for facts, retirements, and last reads kept in RAM |
 | `src/memory-store.ts` | Memories, facts, source-qualified links, retirements |
 | `src/durable-store.ts` | Durable memory log in a Postgres database the customer already runs. Pass a `logId` when two Rowtruth instances share that database |
+| `clients/python`, `clients/go`, `clients/java` | HTTP clients for hosts that cannot import the Node library |
 | `src/migrate-memory.ts`, `src/migrations/` | Versioned migrations for Rowtruth tables only |
 | `src/agent.ts` | Support agent that never answers from a retired memory |
 | `src/naive-agent.ts` | Tool-off agent that answers only from memory |
@@ -49,6 +52,20 @@ A fact may link to several rows, including rows on different sources. If any of 
 A memory may hold several facts tied to different source rows. A change to one source row retires only the facts tied to that row. Sibling facts stay active. The memory stays `active` until every fact is retired.
 
 The host app supplies tenant or user scope. Rowtruth does not add login, OAuth, MFA, or SSO.
+
+When `requireDatabaseCredentials` is on, agent operations fail unless the caller presents the same database user and password the app already uses. HTTP callers send those values as Basic auth. The web demo leaves this option off.
+
+## How an agent should use memory
+
+Process memory grows if every fact stays in RAM. The agent path is:
+
+1. Configure `memoryPool` so the durable log is the long-term store.
+2. Save facts through `saveFact` / `saveFacts`. Persist writes Postgres, then RAM is trimmed to the caps.
+3. Before answering, call `lookupFacts` or `checkFreshness`. Those calls hydrate the facts linked to the requested rows and live-read the source.
+4. Use `explainRetirement` for a fact that may already have left RAM. It reloads that fact from Postgres when a memory pool is set.
+5. Do not copy the whole fact history into the agent process.
+
+Default caps: 256 active facts, 64 retired facts, 64 retirement records, 32 last live reads. Override with `memoryLimits`. Without a durable log, an evicted active fact is gone from that process. Source rows are never the thing being capped; they stay in the customer database. The live read still wins.
 
 ## How memories are retired
 
@@ -107,7 +124,7 @@ Use `AgentMemoryTool`, the same methods on `Rowtruth`, or the `/v1` HTTP API:
 | `saveFact(text, records)` | Save a fact linked to one or more records and snapshot the live rows |
 | `saveFacts([{ text, records }])` | Save several facts in one memory |
 | `lookupFacts(records)` | Live facts, retired facts, and the live rows |
-| `explainRetirement(id)` | Why a fact or memory was retired |
+| `explainRetirement(id)` | Why a fact or memory was retired. Reloads from the durable log if the fact left RAM |
 | `checkFreshness(records)` | Whether the linked row changed, plus live value, source, read time, and lag |
 | `writeRecord(table, rowId, patch, source?)` | Update a row and return the new value plus retired memories |
 
@@ -136,4 +153,4 @@ npm test
 npm run typecheck
 ```
 
-`test/agent-tools.test.ts` and `test/multi-source.test.ts` cover save, lookup, retirement reason, freshness, write receipt, multi-record facts, and multi-source facts without a second database. Postgres tests need a local `rowtruth_test` database. Other adapter tests skip when that database is down.
+`test/agent-tools.test.ts` and `test/multi-source.test.ts` cover save, lookup, retirement reason, freshness, write receipt, multi-record facts, and multi-source facts without a second database. `test/auth-memory.test.ts` covers credential checks and RAM caps. `test/clients.test.ts` runs the Python, Go, and Java clients against a local `/v1` server. Postgres tests need a local `rowtruth_test` database. Other adapter tests skip when that database is down.

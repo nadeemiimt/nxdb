@@ -37,7 +37,7 @@ export class AgentMemoryTool {
   }
 
   /** Why an old fact or memory was retired. */
-  explainRetirement(id: string): RetirementExplanation {
+  explainRetirement(id: string): Promise<RetirementExplanation> {
     return this.rowtruth.explainRetirement(id);
   }
 
