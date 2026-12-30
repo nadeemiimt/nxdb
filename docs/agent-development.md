@@ -69,14 +69,14 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-  call[lookupFacts, checkFreshness, or SupportAgent.askAboutPlan]
+  agentCall[lookupFacts, checkFreshness, or SupportAgent.askAboutPlan]
   catchup[catchUp]
   hydrate[Hydrate linked facts from the durable log]
   live[liveRead the source row]
   match{Snapshot matches the live row?}
   retire[Retire with a live-read reason]
   answer[Return the live value]
-  call --> catchup --> hydrate --> live --> match
+  agentCall --> catchup --> hydrate --> live --> match
   match -->|no| retire --> answer
   match -->|yes| answer
 ```
@@ -101,11 +101,11 @@ flowchart TD
 flowchart TD
   launch[Host starts src/mcp-server.ts]
   meta[Request carries protocolVersion and clientCapabilities]
-  list[tools/list]
-  call[tools/call]
+  listTools[tools/list]
+  toolCall[tools/call]
   tool[Same Rowtruth agent operation]
   live[Live-read rules still apply]
-  launch --> meta --> list --> call --> tool --> live
+  launch --> meta --> listTools --> toolCall --> tool --> live
 ```
 
 ## Library layout

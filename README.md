@@ -115,10 +115,10 @@ flowchart TD
   host[Agent host launches npm run mcp]
   stdio[Host writes JSON-RPC on stdin]
   discover[server/discover or tools/list]
-  call[tools/call saveFact, lookupFacts, or another agent tool]
+  toolCall[tools/call saveFact, lookupFacts, or another agent tool]
   rowtruth[Rowtruth runs the same live-read rules]
   reply[JSON-RPC result on stdout]
-  host --> stdio --> discover --> call --> rowtruth --> reply
+  host --> stdio --> discover --> toolCall --> rowtruth --> reply
 ```
 
 `npm run mcp:http` uses the same tools over Streamable HTTP at `http://127.0.0.1:8788/mcp`.
