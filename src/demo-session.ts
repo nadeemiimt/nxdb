@@ -411,7 +411,25 @@ export class DemoSession {
   }
 
   async getState(): Promise<DemoState> {
-    return this.enqueue(() => this.snapshot());
+    return this.enqueue(async () => {
+      await this.catchUpUntilSettled();
+      return this.snapshot();
+    });
+  }
+
+  async refreshOperatorView() {
+    return this.enqueue(async () => {
+      await this.catchUpUntilSettled();
+      return this.rowtruth.operatorView();
+    });
+  }
+
+  operatorView() {
+    return this.rowtruth.operatorView();
+  }
+
+  memoryApi() {
+    return this.rowtruth;
   }
 
   private async catchUpUntilSettled(): Promise<void> {
@@ -423,6 +441,10 @@ export class DemoSession {
         if (!live) {
           continue;
         }
+        await this.rowtruth.lookupFacts({
+          table: "subscriptions",
+          rowId: String(live.id),
+        });
         const linked = this.rowtruth.store.factsLinkedTo(
           "subscriptions",
           String(live.id),

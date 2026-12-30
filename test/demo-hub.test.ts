@@ -55,6 +55,24 @@ describe("web demo database picker", () => {
     }
   });
 
+  it("refreshes the selected memory after a multi-source postgres change", async () => {
+    await hub.start();
+    await hub.select("postgres");
+    await hub.reset();
+    const listed = await hub.listDatabases();
+    const available = listed.filter((entry) => entry.available);
+    if (available.length < 2) {
+      return;
+    }
+    await hub.saveMultiSourceFact();
+    await hub.changeMultiSourcePlan("postgres", "annual");
+    const state = await hub.getState();
+    expect(state.livePlan).toBe("annual");
+    expect(state.toolOnMemories[0]?.status).toBe("retired");
+    const operator = await hub.operatorView();
+    expect(operator.selected?.facts[0]?.status).toBe("retired");
+  });
+
   it("reports a missing database instead of inventing a result", async () => {
     await hub.start();
     const listed = await hub.listDatabases();

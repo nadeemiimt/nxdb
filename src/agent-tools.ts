@@ -54,7 +54,8 @@ export class AgentMemoryTool {
     table: string,
     rowId: string,
     patch: RecordPatch,
+    source?: string,
   ): Promise<WriteReceipt> {
-    return this.rowtruth.writeRecord(table, rowId, patch);
+    return this.rowtruth.writeRecord(table, rowId, patch, source);
   }
 }

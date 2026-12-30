@@ -16,6 +16,7 @@
         ask the support agent with Rowtruth off and on. The agent tools below
         save a fact, look up live facts, check freshness, write a row with a
         receipt, and keep a two-row memory honest when only one row changes.
+        <a href="/features.html">Read what each feature does</a>.
       </p>
     </header>
 
@@ -144,6 +145,32 @@
         <h3>Saved facts</h3>
         <ul id="agent-facts" class="memory-list"></ul>
       </section>
+      </section>
+
+      <section class="panel" aria-labelledby="multi-heading">
+        <h2 id="multi-heading">Several sources at once</h2>
+        <p class="hint">
+          One memory can watch every database that is running. A change on one
+          source retires only the facts tied to that source row. Links name the
+          source, then the table, then the row id.
+        </p>
+        <div class="button-row">
+          <button type="button" id="save-multi-source">Save a fact per source</button>
+          <button type="button" id="lookup-multi-source">Look up every source</button>
+          <button type="button" id="change-multi-postgres">Change Postgres acme to annual</button>
+        </div>
+        <p class="hint" id="multi-status">Start a second database to watch more than one source.</p>
+        <ul id="multi-facts" class="memory-list"></ul>
+      </section>
+
+      <section class="panel" aria-labelledby="operator-heading">
+        <h2 id="operator-heading">Operator view</h2>
+        <p class="hint">
+          Facts, declared links, retirements, and the last live read for each
+          source. This is not a table editor.
+        </p>
+        <button type="button" id="refresh-operator">Refresh operator view</button>
+        <div id="operator-body" class="operator-body"></div>
       </section>
 
       <section class="panel pipeline" aria-labelledby="pipeline-heading">

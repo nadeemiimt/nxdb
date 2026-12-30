@@ -27,7 +27,11 @@ async function main(): Promise<void> {
     return;
   }
 
-  const rowtruth = new Rowtruth({ pool, connectionString });
+  const rowtruth = new Rowtruth({
+    pool,
+    connectionString,
+    memoryPool: pool,
+  });
   const agent = new SupportAgent(rowtruth);
 
   try {

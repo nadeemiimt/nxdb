@@ -21,24 +21,35 @@ export {
   pingDatabase,
   resetDatabase,
 } from "./db.js";
+export { PostgresMemoryLog } from "./durable-store.js";
+export { handleMemoryApi } from "./http-api.js";
 export { MemoryStore } from "./memory-store.js";
+export { applyMemoryMigrations } from "./migrate-memory.js";
 export { checkPassCondition } from "./pass.js";
+export { looksLikeTransactionPooler, listenUrlFor } from "./pool.js";
 export { liveChangeReason, retirementReason } from "./reason.js";
 export { Rowtruth } from "./rowtruth.js";
+export { startSupabaseRealtimeWakeup } from "./supabase-wakeup.js";
 export type {
   AgentAnswer,
   AgentContext,
   FactLookup,
   FreshnessCheck,
   FreshnessRecord,
+  LastLiveRead,
   LiveRead,
   Memory,
   MemoryFact,
+  MemoryScope,
   ObservedRecord,
+  OperatorView,
+  PostgresRlsContext,
+  QualifiedRecordRef,
   RecordPatch,
   RecordRef,
   Retirement,
   RetirementExplanation,
+  RetirementNotice,
   RowChange,
   RowLink,
   SubscriptionRow,

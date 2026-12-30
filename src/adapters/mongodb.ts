@@ -6,9 +6,11 @@ import {
   type Db,
   type Document,
 } from "mongodb";
+import { assertIdent } from "../ident.js";
 import type { RecordPatch, RowChange, SubscriptionRow } from "../types.js";
-import { ChangeBuffer, startInterval } from "./change-buffer.js";
+import { ChangeBuffer, startInterval, type PollHandle } from "./change-buffer.js";
 import {
+  mapGenericRecord,
   mapSubscriptionFields,
   rowsEqual,
   sleep,
@@ -29,6 +31,7 @@ export type MongoAdapterOptions = {
   pollIntervalMs?: number;
   /** Force the standalone poll fallback even if a replica set is present. */
   forcePoll?: boolean;
+  sourceId?: string;
 };
 
 type SubscriptionDoc = {
@@ -46,7 +49,12 @@ type SubscriptionDoc = {
  */
 export class MongoAdapter implements DatabaseAdapter {
   readonly kind = "mongodb" as const;
+  readonly sourceId: string;
   changeFeed: ChangeFeedKind = "mongodb-change-stream";
+
+  get feedCanLag(): boolean {
+    return this.changeFeed === "mongodb-poll";
+  }
 
   private readonly url: string;
   private readonly dbName: string;
@@ -55,17 +63,27 @@ export class MongoAdapter implements DatabaseAdapter {
   private client: MongoClient | null = null;
   private db: Db | null = null;
   private stream: ChangeStream | null = null;
-  private stopPoll: (() => void) | null = null;
+  private stopPoll: PollHandle | null = null;
   private watching = false;
-  private onHint: (() => void) | null = null;
+  private onHint: (() => unknown) | null = null;
   private readonly buffer = new ChangeBuffer();
   private readonly snapshots = new Map<string, Record<string, unknown>>();
+  private readonly declared = new Set<string>(["subscriptions"]);
 
   constructor(options: MongoAdapterOptions = {}) {
     this.url = options.url?.trim() || mongoUrl();
     this.dbName = options.dbName?.trim() || mongoDbName();
     this.pollIntervalMs = options.pollIntervalMs ?? 250;
     this.forcePoll = options.forcePoll ?? false;
+    this.sourceId = options.sourceId?.trim() || "mongodb";
+  }
+
+  declaredTables(): string[] {
+    return [...this.declared];
+  }
+
+  async declareTable(table: string): Promise<void> {
+    this.declared.add(assertIdent(table, "collection"));
   }
 
   async ping(): Promise<boolean> {
@@ -111,11 +129,15 @@ export class MongoAdapter implements DatabaseAdapter {
     table: string,
     rowId: string,
   ): Promise<SubscriptionRow | null> {
-    if (table !== "subscriptions") {
-      throw new Error(`MongoDB adapter reads subscriptions, not ${table}`);
+    this.requireDeclared(table);
+    if (table === "subscriptions") {
+      const doc = await (await this.subscriptions()).findOne({ id: rowId });
+      return doc ? mapDoc(doc) : null;
     }
-    const doc = await (await this.subscriptions()).findOne({ id: rowId });
-    return doc ? mapDoc(doc) : null;
+    const doc = await (await this.database())
+      .collection(table)
+      .findOne({ $or: [{ id: rowId }, { _id: rowId as never }] });
+    return doc ? mapGenericRecord(doc as Record<string, unknown>) : null;
   }
 
   async updateRecord(
@@ -123,8 +145,9 @@ export class MongoAdapter implements DatabaseAdapter {
     rowId: string,
     patch: RecordPatch,
   ): Promise<SubscriptionRow> {
+    this.requireDeclared(table);
     if (table !== "subscriptions") {
-      throw new Error(`MongoDB adapter writes subscriptions, not ${table}`);
+      return this.updateGeneric(table, rowId, patch);
     }
     if (patch.plan == null && patch.status == null) {
       throw new Error("A record update needs a plan or status");
@@ -156,7 +179,7 @@ export class MongoAdapter implements DatabaseAdapter {
     return doc ? mapDoc(doc) : null;
   }
 
-  async startWatching(onHint: () => void): Promise<void> {
+  async startWatching(onHint: () => unknown): Promise<void> {
     if (this.watching) {
       return;
     }
@@ -169,9 +192,9 @@ export class MongoAdapter implements DatabaseAdapter {
       this.changeFeed = "mongodb-poll";
       await this.captureSnapshots();
       this.stopPoll = startInterval(this.pollIntervalMs, async () => {
-        const found = await this.pollCollection();
+        const found = await this.pollDeclared();
         if (found) {
-          this.onHint?.();
+          await this.onHint?.();
         }
       });
     }
@@ -182,7 +205,8 @@ export class MongoAdapter implements DatabaseAdapter {
     this.watching = false;
     this.onHint = null;
     if (this.stopPoll) {
-      this.stopPoll();
+      this.stopPoll.stop();
+      await this.stopPoll.idle();
       this.stopPoll = null;
     }
     if (this.stream) {
@@ -193,12 +217,15 @@ export class MongoAdapter implements DatabaseAdapter {
 
   async drainChanges(): Promise<RowChange[]> {
     if (this.changeFeed === "mongodb-poll") {
-      await this.pollCollection();
+      await this.pollDeclared();
     } else if (this.watching) {
       // Change streams are async. Give a just-written event a brief window.
       await sleep(50);
     }
-    return this.buffer.drain();
+    return this.buffer.drain().map((change) => ({
+      ...change,
+      source: change.source ?? this.sourceId,
+    }));
   }
 
   async observeRecord(
@@ -294,12 +321,54 @@ export class MongoAdapter implements DatabaseAdapter {
     return Boolean(hello.setName);
   }
 
+  private requireDeclared(table: string): void {
+    if (!this.declared.has(table)) {
+      throw new Error(
+        `Collection ${table} is not declared on source ${this.sourceId}. Declare it before watching or reading.`,
+      );
+    }
+  }
+
+  private async updateGeneric(
+    table: string,
+    rowId: string,
+    patch: RecordPatch,
+  ): Promise<SubscriptionRow> {
+    const $set: Record<string, unknown> = {
+      ...(patch.fields ?? {}),
+      updated_at: new Date(),
+    };
+    if (patch.plan != null) {
+      $set.plan = patch.plan;
+    }
+    if (patch.status != null) {
+      $set.status = patch.status;
+    }
+    if (Object.keys($set).length === 1) {
+      throw new Error("A record update needs a plan, status, or fields");
+    }
+    const result = await (await this.database())
+      .collection(table)
+      .findOneAndUpdate(
+        { $or: [{ id: rowId }, { _id: rowId as never }] },
+        { $set },
+        { returnDocument: "after" },
+      );
+    if (!result) {
+      throw new Error(`No ${table} row ${rowId}`);
+    }
+    return mapGenericRecord(result as Record<string, unknown>);
+  }
+
   private async startChangeStream(): Promise<void> {
-    const collection = await this.subscriptions();
-    this.stream = collection.watch([], {
-      fullDocument: "updateLookup",
-      fullDocumentBeforeChange: "whenAvailable",
-    });
+    const db = await this.database();
+    this.stream = db.watch(
+      [{ $match: { "ns.coll": { $in: [...this.declared] } } }],
+      {
+        fullDocument: "updateLookup",
+        fullDocumentBeforeChange: "whenAvailable",
+      },
+    );
     void this.consumeStream(this.stream);
   }
 
@@ -307,7 +376,7 @@ export class MongoAdapter implements DatabaseAdapter {
     try {
       for await (const event of stream) {
         this.enqueueStreamEvent(event as ChangeStreamDocument<SubscriptionDoc>);
-        this.onHint?.();
+        await this.onHint?.();
       }
     } catch {
       // Stream closes on stopWatching.
@@ -334,37 +403,59 @@ export class MongoAdapter implements DatabaseAdapter {
       "fullDocumentBeforeChange" in event && event.fullDocumentBeforeChange
         ? mapDoc(event.fullDocumentBeforeChange as SubscriptionDoc)
         : null;
+    const tableName =
+      "ns" in event && event.ns && "coll" in event.ns
+        ? String(event.ns.coll)
+        : "subscriptions";
+    const mappedAfter =
+      "fullDocument" in event && event.fullDocument
+        ? tableName === "subscriptions"
+          ? mapDoc(event.fullDocument)
+          : mapGenericRecord(event.fullDocument as Record<string, unknown>)
+        : after;
+    const mappedBefore =
+      "fullDocumentBeforeChange" in event && event.fullDocumentBeforeChange
+        ? tableName === "subscriptions"
+          ? mapDoc(event.fullDocumentBeforeChange as SubscriptionDoc)
+          : mapGenericRecord(
+              event.fullDocumentBeforeChange as Record<string, unknown>,
+            )
+        : before;
     const rowId =
-      after?.id != null
-        ? String(after.id)
-        : before?.id != null
-          ? String(before.id)
+      mappedAfter?.id != null
+        ? String(mappedAfter.id)
+        : mappedBefore?.id != null
+          ? String(mappedBefore.id)
           : documentKeyId(event);
 
     if (!rowId) {
       return;
     }
 
-    if (event.operationType === "insert" && after) {
-      this.snapshots.set(rowId, snapshotRow(after));
+    const snapKey = `${tableName}\0${rowId}`;
+
+    if (event.operationType === "insert" && mappedAfter) {
+      this.snapshots.set(snapKey, snapshotRow(mappedAfter));
       this.buffer.push({
-        tableName: "subscriptions",
+        source: this.sourceId,
+        tableName,
         rowId,
         op: "INSERT",
         oldRow: null,
-        newRow: snapshotRow(after),
+        newRow: snapshotRow(mappedAfter),
         changedAt: new Date(),
       });
       return;
     }
 
     if (event.operationType === "delete") {
-      const oldRow = before
-        ? snapshotRow(before)
-        : (this.snapshots.get(rowId) ?? null);
-      this.snapshots.delete(rowId);
+      const oldRow = mappedBefore
+        ? snapshotRow(mappedBefore)
+        : (this.snapshots.get(snapKey) ?? null);
+      this.snapshots.delete(snapKey);
       this.buffer.push({
-        tableName: "subscriptions",
+        source: this.sourceId,
+        tableName,
         rowId,
         op: "DELETE",
         oldRow,
@@ -374,47 +465,68 @@ export class MongoAdapter implements DatabaseAdapter {
       return;
     }
 
-    if (!after) {
+    if (!mappedAfter) {
       return;
     }
-    const oldRow = before
-      ? snapshotRow(before)
-      : (this.snapshots.get(rowId) ?? null);
-    this.snapshots.set(rowId, snapshotRow(after));
+    const oldRow = mappedBefore
+      ? snapshotRow(mappedBefore)
+      : (this.snapshots.get(snapKey) ?? null);
+    this.snapshots.set(snapKey, snapshotRow(mappedAfter));
     this.buffer.push({
-      tableName: "subscriptions",
+      source: this.sourceId,
+      tableName,
       rowId,
       op: "UPDATE",
       oldRow,
-      newRow: snapshotRow(after),
+      newRow: snapshotRow(mappedAfter),
       changedAt: new Date(),
     });
   }
 
   private async captureSnapshots(): Promise<void> {
     this.snapshots.clear();
-    const docs = await (await this.subscriptions()).find({}).toArray();
-    for (const doc of docs) {
-      const row = mapDoc(doc);
-      this.snapshots.set(String(row.id), snapshotRow(row));
+    for (const table of this.declared) {
+      const docs = await (await this.database()).collection(table).find({}).toArray();
+      for (const doc of docs) {
+        const row =
+          table === "subscriptions"
+            ? mapDoc(doc)
+            : mapGenericRecord(doc as Record<string, unknown>);
+        this.snapshots.set(`${table}\0${String(row.id)}`, snapshotRow(row));
+      }
     }
   }
 
-  private async pollCollection(): Promise<boolean> {
-    const docs = await (await this.subscriptions()).find({}).toArray();
+  private async pollDeclared(): Promise<boolean> {
+    let found = false;
+    for (const table of this.declared) {
+      if (await this.pollCollection(table)) {
+        found = true;
+      }
+    }
+    return found;
+  }
+
+  private async pollCollection(table: string): Promise<boolean> {
+    const docs = await (await this.database()).collection(table).find({}).toArray();
     const seen = new Set<string>();
     let found = false;
 
     for (const doc of docs) {
-      const row = mapDoc(doc);
+      const row =
+        table === "subscriptions"
+          ? mapDoc(doc)
+          : mapGenericRecord(doc as Record<string, unknown>);
       const rowId = String(row.id);
-      seen.add(rowId);
+      const snapKey = `${table}\0${rowId}`;
+      seen.add(snapKey);
       const next = snapshotRow(row);
-      const previous = this.snapshots.get(rowId) ?? null;
+      const previous = this.snapshots.get(snapKey) ?? null;
       if (!previous) {
-        this.snapshots.set(rowId, next);
+        this.snapshots.set(snapKey, next);
         this.buffer.push({
-          tableName: "subscriptions",
+          source: this.sourceId,
+          tableName: table,
           rowId,
           op: "INSERT",
           oldRow: null,
@@ -425,9 +537,10 @@ export class MongoAdapter implements DatabaseAdapter {
         continue;
       }
       if (!rowsEqual(previous, next)) {
-        this.snapshots.set(rowId, next);
+        this.snapshots.set(snapKey, next);
         this.buffer.push({
-          tableName: "subscriptions",
+          source: this.sourceId,
+          tableName: table,
           rowId,
           op: "UPDATE",
           oldRow: previous,
@@ -438,13 +551,15 @@ export class MongoAdapter implements DatabaseAdapter {
       }
     }
 
-    for (const [rowId, previous] of this.snapshots) {
-      if (seen.has(rowId)) {
+    for (const [snapKey, previous] of this.snapshots) {
+      if (!snapKey.startsWith(`${table}\0`) || seen.has(snapKey)) {
         continue;
       }
-      this.snapshots.delete(rowId);
+      const rowId = snapKey.slice(table.length + 1);
+      this.snapshots.delete(snapKey);
       this.buffer.push({
-        tableName: "subscriptions",
+        source: this.sourceId,
+        tableName: table,
         rowId,
         op: "DELETE",
         oldRow: previous,

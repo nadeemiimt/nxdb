@@ -6,6 +6,7 @@ import { isDemoDatabase } from "../demo-backend.js";
 import { DemoHub } from "../demo-hub.js";
 import { isDemoCustomer, isDemoPlan } from "../demo-session.js";
 import { createPool, databaseUrl } from "../db.js";
+import { handleMemoryApi } from "../http-api.js";
 
 const PORT = readPort(process.env.PORT);
 const PUBLIC_DIR = fileURLToPath(new URL("../../public", import.meta.url));
@@ -55,6 +56,11 @@ async function handle(
   try {
     const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "127.0.0.1"}`);
 
+    const apiRowtruth = hub.memoryApi();
+    if (apiRowtruth && (await handleMemoryApi(req, res, apiRowtruth))) {
+      return;
+    }
+
     if (req.method === "GET" && url.pathname === "/api/databases") {
       sendJson(res, 200, { databases: await hub.listDatabases() });
       return;
@@ -62,6 +68,44 @@ async function handle(
 
     if (req.method === "GET" && url.pathname === "/api/state") {
       sendJson(res, 200, await hub.getState());
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/operator") {
+      sendJson(res, 200, await hub.operatorView());
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/multi") {
+      sendJson(res, 200, hub.multiState());
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/multi/fact") {
+      sendJson(res, 200, await hub.saveMultiSourceFact());
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/multi/lookup") {
+      sendJson(res, 200, await hub.lookupMultiSource());
+      return;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/multi/plan") {
+      const body = await readJson(req);
+      const source = typeof body.source === "string" ? body.source : "";
+      const plan = typeof body.plan === "string" ? body.plan : "";
+      if (!isDemoDatabase(source)) {
+        sendJson(res, 400, {
+          error: "Source must be postgres, mongodb, sqlserver, or cassandra.",
+        });
+        return;
+      }
+      if (!isDemoPlan(plan.trim().toLowerCase())) {
+        sendJson(res, 400, { error: "Plan must be monthly or annual." });
+        return;
+      }
+      sendJson(res, 200, await hub.changeMultiSourcePlan(source, plan));
       return;
     }
 

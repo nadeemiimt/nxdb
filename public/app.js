@@ -552,6 +552,142 @@ document.querySelectorAll("[data-write-customer]").forEach((button) => {
   });
 });
 
-refresh().catch((error) => {
-  setStatus(error.message);
+function renderMulti(state) {
+  const status = document.getElementById("multi-status");
+  const list = document.getElementById("multi-facts");
+  if (!status || !list) {
+    return;
+  }
+  const sources = state.availableSources || [];
+  status.textContent =
+    sources.length >= 2
+      ? `Watching ${sources.join(", ")}.`
+      : sources.length === 1
+        ? `Only ${sources[0]} is running. Start another database to watch several sources.`
+        : "No source is running for the multi-source demo.";
+  list.replaceChildren();
+  const facts = state.facts || [];
+  if (!facts.length) {
+    const empty = document.createElement("li");
+    empty.textContent = "No multi-source facts stored.";
+    list.append(empty);
+    return;
+  }
+  for (const fact of facts) {
+    const item = document.createElement("li");
+    const pill = document.createElement("span");
+    pill.className = `status-pill ${fact.status}`;
+    pill.textContent = fact.status;
+    const text = document.createElement("div");
+    text.textContent = fact.text;
+    const meta = document.createElement("div");
+    meta.textContent = (fact.links || [])
+      .map((link) => `${link.source} ${link.table} ${link.rowId}`)
+      .join("; ");
+    item.append(pill, text, meta);
+    if (fact.retireReason) {
+      const reason = document.createElement("div");
+      reason.textContent = fact.retireReason;
+      item.append(reason);
+    }
+    list.append(item);
+  }
+}
+
+function renderOperator(view) {
+  const body = document.getElementById("operator-body");
+  if (!body) {
+    return;
+  }
+  body.replaceChildren();
+  const selected = view.selected;
+  const multi = view.multi;
+  const blocks = [
+    ["Selected source facts", selected?.facts],
+    ["Selected source links", selected?.links],
+    ["Selected source retirements", selected?.retirements],
+    ["Selected source last live reads", selected?.lastReads],
+    ["Multi-source facts", multi?.facts],
+    ["Multi-source last live reads", multi?.lastReads],
+  ];
+  for (const [title, rows] of blocks) {
+    const heading = document.createElement("h3");
+    heading.textContent = title;
+    const pre = document.createElement("pre");
+    pre.textContent = JSON.stringify(rows ?? [], null, 2);
+    body.append(heading, pre);
+  }
+}
+
+async function refreshMulti() {
+  const state = await api("/api/multi");
+  renderMulti(state);
+}
+
+async function refreshOperator() {
+  const view = await api("/api/operator");
+  renderOperator(view);
+}
+
+document.getElementById("save-multi-source")?.addEventListener("click", async () => {
+  setBusy(true);
+  try {
+    renderMulti(await api("/api/multi/fact", { method: "POST", body: "{}" }));
+    await refreshOperator();
+    setStatus("Saved one fact per running source.");
+  } catch (error) {
+    setStatus(error.message);
+  } finally {
+    setBusy(false);
+  }
 });
+
+document.getElementById("lookup-multi-source")?.addEventListener("click", async () => {
+  setBusy(true);
+  try {
+    renderMulti(await api("/api/multi/lookup", { method: "POST", body: "{}" }));
+    await refreshOperator();
+    setStatus("Looked up every watched source.");
+  } catch (error) {
+    setStatus(error.message);
+  } finally {
+    setBusy(false);
+  }
+});
+
+document.getElementById("change-multi-postgres")?.addEventListener("click", async () => {
+  setBusy(true);
+  try {
+    renderMulti(
+      await api("/api/multi/plan", {
+        method: "POST",
+        body: JSON.stringify({ source: "postgres", plan: "annual" }),
+      }),
+    );
+    await refreshOperator();
+    setStatus("Changed the Postgres acme plan. Other sources stay live.");
+  } catch (error) {
+    setStatus(error.message);
+  } finally {
+    setBusy(false);
+  }
+});
+
+document.getElementById("refresh-operator")?.addEventListener("click", async () => {
+  setBusy(true);
+  try {
+    await refreshOperator();
+    setStatus("Operator view refreshed.");
+  } catch (error) {
+    setStatus(error.message);
+  } finally {
+    setBusy(false);
+  }
+});
+
+refresh()
+  .then(() => refreshMulti())
+  .then(() => refreshOperator())
+  .catch((error) => {
+    setStatus(error.message);
+  });
