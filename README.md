@@ -18,6 +18,111 @@ This version uses:
 
 A Supabase project is one Postgres source among others. Live reads honor that project's RLS when the app supplies a role or JWT claims. LISTEN needs a session or direct URL.
 
+## Features on this branch
+
+These notes cover every feature now on this branch. The later how-to sections keep the setup details.
+
+### Original memory rules
+
+1. The app declares which source rows a fact depends on. Guessed links are refused.
+2. When a linked row changes, Rowtruth retires the facts tied to that source row and records why.
+3. A fact that depends on several rows retires if any of those rows change.
+4. A memory can hold several facts. A change to one row retires only the facts tied to that row.
+5. Before an answer, lookup, or freshness check, Rowtruth reads the live row. The live read is the backstop if a change feed lags.
+6. A retired fact is never treated as current. The answer names a plan only from the live row.
+7. Source rows stay in the database the customer already runs. Rowtruth stores facts, links, retirements, and last-read metadata.
+
+### Thirteen layer features
+
+1. **Durable memory.** Facts, links, retirements, and last reads can live in a Postgres database the customer already runs. After a restart they come back. Source rows are not copied into that log.
+2. **Source on every link.** A stored link names the source, then the table or collection, then the row id. Postgres row 1 is not MongoDB row 1.
+3. **Several sources.** One Rowtruth instance can watch Postgres, MongoDB, SQL Server, and Cassandra together. A change retires only the facts tied to the row that changed.
+4. **Declared tables.** Rowtruth watches and reads only declared tables or collections. `subscriptions` is declared by default. Call `declareTable` before linking any other table.
+5. **Live reads and RLS.** Live reads use the credentials the app supplies. For Postgres, including Supabase, the read can set a role and JWT claims so row-level security applies.
+6. **Freshness.** `checkFreshness` re-reads the linked rows and reports whether each one changed. The result names the source, the read time, and whether that feed can lag.
+7. **HTTP API.** The six agent calls are available under `/v1`. Rowtruth does not auto-generate REST or GraphQL over source tables.
+8. **Operator view.** Facts, links, retirements, and the last live read per source. It is not a table editor.
+9. **Migrations.** Numbered SQL migrations create Rowtruth tables only. Customer source tables are left alone.
+10. **LISTEN and pooling.** Reads and writes can use a pooled Postgres URL. LISTEN needs a session or direct URL. A transaction pooler cannot carry LISTEN.
+11. **Retirement notice.** When a fact retires, Rowtruth can call `onRetirement` or POST a small notice with the fact id, row, reason, and time.
+12. **Tenant scope.** The host app can set a tenant id, a user id, or both. Facts saved under one scope stay hidden from another. Rowtruth does not add login.
+13. **Supabase source.** A Supabase project is one Postgres source among others. Optional Realtime or `POST /v1/wakeup` can wake the watcher. The live read remains the backstop.
+
+### Features added on this branch
+
+14. **Java, Go, and Python clients.** Those languages call the `/v1` HTTP API. The Node host still owns adapters, migrate, declare, and watch.
+15. **Optional database-credential security.** Except for the web demo, a host can require the same database user and password the app already uses. This is not a separate login product.
+16. **RAM caps.** Process memory is bounded. Default caps: 256 active facts, 64 retired facts, 64 retirement records, 32 last live reads.
+17. **Frequent and recent use.** RAM keeps facts that are used often or used just now. Lowest scores are dropped first under the caps.
+18. **Preload prediction.** After a lookup or freshness check, Rowtruth guesses the next fact from those scores, hydrates it, and live-reads its rows. The next answer still live-reads.
+19. **MCP.** An agent host can launch Rowtruth as an MCP server. The six agent operations are tools.
+
+### Save and retire
+
+```mermaid
+flowchart TD
+  save[Agent saves a fact and names the source rows]
+  snap[Rowtruth snapshots the live rows]
+  store[Fact and links go to the memory log]
+  change[A linked source row changes]
+  retire[Rowtruth retires only the facts tied to that source row]
+  reason[Retirement keeps a reason and time]
+  sibling[Facts tied to other rows stay active]
+  save --> snap --> store
+  store --> change --> retire --> reason
+  retire --> sibling
+```
+
+### Live read before an answer
+
+```mermaid
+flowchart TD
+  ask[Agent is about to answer]
+  catchup[Catch up on the change feed]
+  hydrate[Hydrate facts linked to the requested rows]
+  live[Read the live source row]
+  stale{Does the snapshot still match?}
+  retire[Retire the fact and record why]
+  answer[Answer from the live row]
+  ask --> catchup --> hydrate --> live --> stale
+  stale -->|no| retire --> answer
+  stale -->|yes| answer
+```
+
+### Memory eviction and preload
+
+```mermaid
+flowchart TD
+  use[Save, lookup, freshness, or explain counts as a use]
+  score["Score = useCount + 1 / (1 + minutes idle)"]
+  persist[Persist the durable log]
+  cap{Over the RAM cap?}
+  evict[Drop the lowest scores first]
+  keep[Keep frequent and recent facts]
+  predict[Pick the highest-scoring unused fact in RAM]
+  preload[Hydrate that fact and live-read its rows]
+  next[Next lookup still live-reads before answering]
+  use --> score --> persist --> cap
+  cap -->|yes| evict --> keep
+  cap -->|no| keep
+  keep --> predict --> preload --> next
+```
+
+### Agent calling MCP
+
+```mermaid
+flowchart TD
+  host[Agent host launches npm run mcp]
+  stdio[Host writes JSON-RPC on stdin]
+  discover[server/discover or tools/list]
+  call[tools/call saveFact, lookupFacts, or another agent tool]
+  rowtruth[Rowtruth runs the same live-read rules]
+  reply[JSON-RPC result on stdout]
+  host --> stdio --> discover --> call --> rowtruth --> reply
+```
+
+`npm run mcp:http` uses the same tools over Streamable HTTP at `http://127.0.0.1:8788/mcp`.
+
 ## Requirements
 
 - Node.js 20 or newer for the demo (`npm run demo` and `npm run demo:web`)

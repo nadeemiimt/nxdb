@@ -14,6 +14,100 @@ A plan change in `subscriptions` can retire "customer is on the monthly plan" ev
 
 Source rows stay in the database the customer already runs. Rowtruth stores facts, declared links, retirements, and last-read metadata. It does not copy source rows in as a second system of record.
 
+## Features on this branch
+
+### Original memory rules
+
+- Declare the source rows a fact depends on. Do not guess links.
+- Retire only the facts tied to the source row that changed, and record why.
+- A fact linked to several rows retires if any of those rows change.
+- A memory with several facts retires a fact only when that fact's row changes.
+- Live-read before an answer. A retired fact is not current.
+- Source rows stay in their home database.
+
+### Thirteen layer features
+
+1. Durable Postgres memory log for facts, links, retirements, and last reads.
+2. Source name on every record link.
+3. One memory can watch several sources.
+4. Declared tables or collections only.
+5. Live reads with the app's credentials and Postgres RLS.
+6. Freshness names source, read time, and whether the feed can lag.
+7. Small `/v1` HTTP API for the six agent calls.
+8. Operator view of facts, links, retirements, and last reads.
+9. Versioned migrations for Rowtruth tables only.
+10. Pooling-safe Postgres LISTEN. A transaction pooler cannot carry LISTEN.
+11. Narrow retirement notice: fact id, row, reason, and time.
+12. Tenant or user scope supplied by the host. No login product.
+13. Supabase as one Postgres source. Realtime is optional. Live read is the backstop.
+
+### Features added on this branch
+
+14. Java, Go, and Python HTTP clients for the six `/v1` calls.
+15. Optional database-credential gate for the library, `/v1`, and the MCP server. The web demo stays unauthenticated.
+16. RAM caps for active facts, retired facts, retirements, and last reads.
+17. Frequent and recent retention. Score = `useCount + 1 / (1 + minutes since last use)`.
+18. Preload prediction from those scores. Preload is a hint. The next answer still live-reads.
+19. MCP server for protocol `2026-07-28`. Tools are the six agent operations. stdio and Streamable HTTP.
+
+### Save and retire
+
+```mermaid
+flowchart TD
+  save[saveFact or saveFacts]
+  declare[Links must name declared source rows]
+  snap[Snapshot the live rows]
+  persist[Write the memory log]
+  change[Linked row changes]
+  retire[retireLinked retires facts for that source, table, and row]
+  reason[Store the reason]
+  save --> declare --> snap --> persist
+  persist --> change --> retire --> reason
+```
+
+### Live read before an answer
+
+```mermaid
+flowchart TD
+  call[lookupFacts, checkFreshness, or SupportAgent.askAboutPlan]
+  catchup[catchUp]
+  hydrate[Hydrate linked facts from the durable log]
+  live[liveRead the source row]
+  match{Snapshot matches the live row?}
+  retire[Retire with a live-read reason]
+  answer[Return the live value]
+  call --> catchup --> hydrate --> live --> match
+  match -->|no| retire --> answer
+  match -->|yes| answer
+```
+
+### Memory eviction and preload
+
+```mermaid
+flowchart TD
+  touch[Touch useCount and lastUsedAt]
+  persist[persist writes Postgres]
+  evict[evict drops lowest scores over the cap]
+  lookup[lookupFacts or checkFreshness returns]
+  predict[predictNextFact among unused active facts in RAM]
+  preload[hydrateFact and liveRead]
+  answer[Next answer still live-reads]
+  touch --> persist --> evict --> lookup --> predict --> preload --> answer
+```
+
+### Agent calling MCP
+
+```mermaid
+flowchart TD
+  launch[Host starts src/mcp-server.ts]
+  meta[Request carries protocolVersion and clientCapabilities]
+  list[tools/list]
+  call[tools/call]
+  tool[Same Rowtruth agent operation]
+  live[Live-read rules still apply]
+  launch --> meta --> list --> call --> tool --> live
+```
+
 ## Library layout
 
 | Path | Role |
@@ -171,7 +265,7 @@ The operator view lists facts, links, retirements, and the last live read per so
 4. If a row change should retire something, retire only the facts tied to that source row, and record a reason.
 5. Add a test that fails if a stale fact is treated as live, and a test that a change to one source row leaves facts tied to other sources active.
 6. Keep Postgres, MongoDB, SQL Server, and Cassandra adapters compiling. Adapter tests skip when that database is unreachable; unit tests with `test/fake-adapter.ts` should still cover the new agent call.
-7. Update `README.md` with the agent call, and update this file if the retirement or live-read path changed.
+7. Update `README.md` with the agent call, update this file if the retirement or live-read path changed, and update `public/features.html` if a user-facing feature changed.
 
 Do not put connection passwords, API keys, or customer data in docs, tests, or commits. Local defaults in the README are development placeholders only.
 
