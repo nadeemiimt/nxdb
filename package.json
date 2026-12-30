@@ -11,6 +11,8 @@
     "build": "tsc",
     "demo": "tsx src/demo.ts",
     "demo:web": "tsx src/web/server.ts",
+    "mcp": "tsx src/mcp-server.ts",
+    "mcp:http": "tsx src/mcp-server.ts --http",
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit"

@@ -1,8 +1,22 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import {
+  credentialsMatch,
+  parseBasicAuth,
+  type DatabaseCredentials,
+} from "./credentials.js";
 import type { Rowtruth } from "./rowtruth.js";
 import type { RecordPatch, RecordRef } from "./types.js";
 
 const MAX_BODY_BYTES = 16_384;
+
+export type MemoryApiOptions = {
+  /**
+   * When true, /v1 requests must send the database user and password as HTTP
+   * Basic credentials. The web demo leaves this off for local use.
+   */
+  requireDatabaseCredentials?: boolean;
+  databaseCredentials?: DatabaseCredentials;
+};
 
 /**
  * Small HTTP API for the six agent calls. Does not auto-generate REST or
@@ -12,104 +26,124 @@ export async function handleMemoryApi(
   req: IncomingMessage,
   res: ServerResponse,
   rowtruth: Rowtruth,
+  options: MemoryApiOptions = {},
 ): Promise<boolean> {
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "127.0.0.1"}`);
   if (!url.pathname.startsWith("/v1/")) {
     return false;
   }
 
-  try {
-    if (req.method === "POST" && url.pathname === "/v1/saveFact") {
-      const body = await readJson(req);
-      applyScope(rowtruth, body);
-      const memory = await rowtruth.saveFact(
-        String(body.text ?? ""),
-        readRecords(body.records ?? body.record),
-      );
-      sendJson(res, 200, memory);
+  const requireAuth = options.requireDatabaseCredentials === true;
+  const expected = options.databaseCredentials;
+  const given = parseBasicAuth(req.headers.authorization);
+
+  if (requireAuth) {
+    if (!expected?.user || !credentialsMatch(expected, given)) {
+      sendJson(res, 401, { error: "Database credentials required." });
       return true;
     }
-
-    if (req.method === "POST" && url.pathname === "/v1/saveFacts") {
-      const body = await readJson(req);
-      applyScope(rowtruth, body);
-      const facts = Array.isArray(body.facts) ? body.facts : [];
-      const memory = await rowtruth.saveFacts(
-        facts.map((fact) => {
-          const entry = fact as Record<string, unknown>;
-          return {
-            text: String(entry.text ?? ""),
-            records: readRecords(entry.records ?? entry.record),
-          };
-        }),
-      );
-      sendJson(res, 200, memory);
-      return true;
-    }
-
-    if (req.method === "POST" && url.pathname === "/v1/lookupFacts") {
-      const body = await readJson(req);
-      applyScope(rowtruth, body);
-      sendJson(
-        res,
-        200,
-        await rowtruth.lookupFacts(readRecords(body.records ?? body.record)),
-      );
-      return true;
-    }
-
-    if (req.method === "POST" && url.pathname === "/v1/explainRetirement") {
-      const body = await readJson(req);
-      applyScope(rowtruth, body);
-      sendJson(res, 200, rowtruth.explainRetirement(String(body.id ?? "")));
-      return true;
-    }
-
-    if (req.method === "POST" && url.pathname === "/v1/checkFreshness") {
-      const body = await readJson(req);
-      applyScope(rowtruth, body);
-      sendJson(
-        res,
-        200,
-        await rowtruth.checkFreshness(readRecords(body.records ?? body.record)),
-      );
-      return true;
-    }
-
-    if (req.method === "POST" && url.pathname === "/v1/writeRecord") {
-      const body = await readJson(req);
-      applyScope(rowtruth, body);
-      const patch = (body.patch ?? {}) as RecordPatch;
-      sendJson(
-        res,
-        200,
-        await rowtruth.writeRecord(
-          String(body.table ?? ""),
-          String(body.rowId ?? ""),
-          patch,
-          typeof body.source === "string" ? body.source : undefined,
-        ),
-      );
-      return true;
-    }
-
-    if (req.method === "POST" && url.pathname === "/v1/wakeup") {
-      sendJson(res, 200, { retirements: await rowtruth.wakeUp() });
-      return true;
-    }
-
-    if (req.method === "GET" && url.pathname === "/v1/operator") {
-      sendJson(res, 200, rowtruth.operatorView());
-      return true;
-    }
-
-    sendJson(res, 404, { error: "Unknown memory API path." });
-    return true;
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "Unexpected error";
-    sendJson(res, 400, { error: message });
-    return true;
   }
+
+  const run = async (): Promise<void> => {
+    try {
+      if (req.method === "POST" && url.pathname === "/v1/saveFact") {
+        const body = await readJson(req);
+        applyScope(rowtruth, body);
+        const memory = await rowtruth.saveFact(
+          String(body.text ?? ""),
+          readRecords(body.records ?? body.record),
+        );
+        sendJson(res, 200, memory);
+        return;
+      }
+
+      if (req.method === "POST" && url.pathname === "/v1/saveFacts") {
+        const body = await readJson(req);
+        applyScope(rowtruth, body);
+        const facts = Array.isArray(body.facts) ? body.facts : [];
+        const memory = await rowtruth.saveFacts(
+          facts.map((fact) => {
+            const entry = fact as Record<string, unknown>;
+            return {
+              text: String(entry.text ?? ""),
+              records: readRecords(entry.records ?? entry.record),
+            };
+          }),
+        );
+        sendJson(res, 200, memory);
+        return;
+      }
+
+      if (req.method === "POST" && url.pathname === "/v1/lookupFacts") {
+        const body = await readJson(req);
+        applyScope(rowtruth, body);
+        sendJson(
+          res,
+          200,
+          await rowtruth.lookupFacts(readRecords(body.records ?? body.record)),
+        );
+        return;
+      }
+
+      if (req.method === "POST" && url.pathname === "/v1/explainRetirement") {
+        const body = await readJson(req);
+        applyScope(rowtruth, body);
+        sendJson(res, 200, await rowtruth.explainRetirement(String(body.id ?? "")));
+        return;
+      }
+
+      if (req.method === "POST" && url.pathname === "/v1/checkFreshness") {
+        const body = await readJson(req);
+        applyScope(rowtruth, body);
+        sendJson(
+          res,
+          200,
+          await rowtruth.checkFreshness(readRecords(body.records ?? body.record)),
+        );
+        return;
+      }
+
+      if (req.method === "POST" && url.pathname === "/v1/writeRecord") {
+        const body = await readJson(req);
+        applyScope(rowtruth, body);
+        const patch = (body.patch ?? {}) as RecordPatch;
+        sendJson(
+          res,
+          200,
+          await rowtruth.writeRecord(
+            String(body.table ?? ""),
+            String(body.rowId ?? ""),
+            patch,
+            typeof body.source === "string" ? body.source : undefined,
+          ),
+        );
+        return;
+      }
+
+      if (req.method === "POST" && url.pathname === "/v1/wakeup") {
+        sendJson(res, 200, { retirements: await rowtruth.wakeUp() });
+        return;
+      }
+
+      if (req.method === "GET" && url.pathname === "/v1/operator") {
+        sendJson(res, 200, rowtruth.operatorView());
+        return;
+      }
+
+      sendJson(res, 404, { error: "Unknown memory API path." });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Unexpected error";
+      const status = /credentials required/i.test(message) ? 401 : 400;
+      sendJson(res, status, { error: message });
+    }
+  };
+
+  if (requireAuth && given) {
+    await rowtruth.withCredentials(given, run);
+  } else {
+    await run();
+  }
+  return true;
 }
 
 function applyScope(rowtruth: Rowtruth, body: Record<string, unknown>): void {

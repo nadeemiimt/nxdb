@@ -13,8 +13,115 @@ This version uses:
 - Record links that name the source, then the table or collection, then the row id
 - A memory log stored in a Postgres database the customer already runs, or in process when no memory pool is given
 - Source rows that stay in their home database
+- Optional HTTP clients for Python, Go, and Java
+- An MCP server so an agent host can launch Rowtruth as a tool
 
 A Supabase project is one Postgres source among others. Live reads honor that project's RLS when the app supplies a role or JWT claims. LISTEN needs a session or direct URL.
+
+## Features on this branch
+
+These notes cover every feature now on this branch. The later how-to sections keep the setup details.
+
+### Original memory rules
+
+1. The app declares which source rows a fact depends on. Guessed links are refused.
+2. When a linked row changes, Rowtruth retires the facts tied to that source row and records why.
+3. A fact that depends on several rows retires if any of those rows change.
+4. A memory can hold several facts. A change to one row retires only the facts tied to that row.
+5. Before an answer, lookup, or freshness check, Rowtruth reads the live row. The live read is the backstop if a change feed lags.
+6. A retired fact is never treated as current. The answer names a plan only from the live row.
+7. Source rows stay in the database the customer already runs. Rowtruth stores facts, links, retirements, and last-read metadata.
+
+### Thirteen layer features
+
+1. **Durable memory.** Facts, links, retirements, and last reads can live in a Postgres database the customer already runs. After a restart they come back. Source rows are not copied into that log.
+2. **Source on every link.** A stored link names the source, then the table or collection, then the row id. Postgres row 1 is not MongoDB row 1.
+3. **Several sources.** One Rowtruth instance can watch Postgres, MongoDB, SQL Server, and Cassandra together. A change retires only the facts tied to the row that changed.
+4. **Declared tables.** Rowtruth watches and reads only declared tables or collections. `subscriptions` is declared by default. Call `declareTable` before linking any other table.
+5. **Live reads and RLS.** Live reads use the credentials the app supplies. For Postgres, including Supabase, the read can set a role and JWT claims so row-level security applies.
+6. **Freshness.** `checkFreshness` re-reads the linked rows and reports whether each one changed. The result names the source, the read time, and whether that feed can lag.
+7. **HTTP API.** The six agent calls are available under `/v1`. Rowtruth does not auto-generate REST or GraphQL over source tables.
+8. **Operator view.** Facts, links, retirements, and the last live read per source. It is not a table editor.
+9. **Migrations.** Numbered SQL migrations create Rowtruth tables only. Customer source tables are left alone.
+10. **LISTEN and pooling.** Reads and writes can use a pooled Postgres URL. LISTEN needs a session or direct URL. A transaction pooler cannot carry LISTEN.
+11. **Retirement notice.** When a fact retires, Rowtruth can call `onRetirement` or POST a small notice with the fact id, row, reason, and time.
+12. **Tenant scope.** The host app can set a tenant id, a user id, or both. Facts saved under one scope stay hidden from another. Rowtruth does not add login.
+13. **Supabase source.** A Supabase project is one Postgres source among others. Optional Realtime or `POST /v1/wakeup` can wake the watcher. The live read remains the backstop.
+
+### Features added on this branch
+
+14. **Java, Go, and Python clients.** Those languages call the `/v1` HTTP API. The Node host still owns adapters, migrate, declare, and watch.
+15. **Optional database-credential security.** Except for the web demo, a host can require the same database user and password the app already uses. This is not a separate login product.
+16. **RAM caps.** Process memory is bounded. Default caps: 256 active facts, 64 retired facts, 64 retirement records, 32 last live reads.
+17. **Frequent and recent use.** RAM keeps facts that are used often or used just now. Lowest scores are dropped first under the caps.
+18. **Preload prediction.** After a lookup or freshness check, Rowtruth guesses the next fact from those scores, hydrates it, and live-reads its rows. The next answer still live-reads.
+19. **MCP.** An agent host can launch Rowtruth as an MCP server. The six agent operations are tools.
+
+### Save and retire
+
+```mermaid
+flowchart TD
+  save[Agent saves a fact and names the source rows]
+  snap[Rowtruth snapshots the live rows]
+  store[Fact and links go to the memory log]
+  change[A linked source row changes]
+  retire[Rowtruth retires only the facts tied to that source row]
+  reason[Retirement keeps a reason and time]
+  sibling[Facts tied to other rows stay active]
+  save --> snap --> store
+  store --> change --> retire --> reason
+  retire --> sibling
+```
+
+### Live read before an answer
+
+```mermaid
+flowchart TD
+  ask[Agent is about to answer]
+  catchup[Catch up on the change feed]
+  hydrate[Hydrate facts linked to the requested rows]
+  live[Read the live source row]
+  stale{Does the snapshot still match?}
+  retire[Retire the fact and record why]
+  answer[Answer from the live row]
+  ask --> catchup --> hydrate --> live --> stale
+  stale -->|no| retire --> answer
+  stale -->|yes| answer
+```
+
+### Memory eviction and preload
+
+```mermaid
+flowchart TD
+  use[Save, lookup, freshness, or explain counts as a use]
+  score["Score = useCount + 1 / (1 + minutes idle)"]
+  persist[Persist the durable log]
+  cap{Over the RAM cap?}
+  evict[Drop the lowest scores first]
+  keep[Keep frequent and recent facts]
+  predict[Pick the highest-scoring unused fact in RAM]
+  preload[Hydrate that fact and live-read its rows]
+  next[Next lookup still live-reads before answering]
+  use --> score --> persist --> cap
+  cap -->|yes| evict --> keep
+  cap -->|no| keep
+  keep --> predict --> preload --> next
+```
+
+### Agent calling MCP
+
+```mermaid
+flowchart TD
+  host[Agent host launches npm run mcp]
+  stdio[Host writes JSON-RPC on stdin]
+  discover[server/discover or tools/list]
+  call[tools/call saveFact, lookupFacts, or another agent tool]
+  rowtruth[Rowtruth runs the same live-read rules]
+  reply[JSON-RPC result on stdout]
+  host --> stdio --> discover --> call --> rowtruth --> reply
+```
+
+`npm run mcp:http` uses the same tools over Streamable HTTP at `http://127.0.0.1:8788/mcp`.
 
 ## Requirements
 
@@ -226,7 +333,7 @@ const lookup = await tool.lookupFacts({ table: "subscriptions", rowId: "1" });
 // lookup.liveFacts, lookup.retiredFacts, lookup.records[0].row
 
 // 3. See why an old fact was retired
-const why = tool.explainRetirement(saved.facts[0].id);
+const why = await tool.explainRetirement(saved.facts[0].id);
 // why.reason, why.retiredAt, why.rowId
 
 // 4. Before answering, ask whether the linked row changed
@@ -262,7 +369,140 @@ The same calls work with the MongoDB, SQL Server, and Cassandra adapters. Pass t
 
 The same six calls are available over HTTP at `/v1/saveFact`, `/v1/saveFacts`, `/v1/lookupFacts`, `/v1/explainRetirement`, `/v1/checkFreshness`, and `/v1/writeRecord`. Rowtruth does not auto-generate REST or GraphQL over source tables.
 
+## MCP server
+
+An agent host can launch Rowtruth as an MCP server. The server follows MCP protocol `2026-07-28`: JSON-RPC, `server/discover`, per-request `_meta`, `tools/list`, and `tools/call`. The six agent operations are the tools.
+
+stdio is the transport a host launches as a subprocess:
+
+```bash
+npm run mcp
+```
+
+The host writes newline-delimited JSON-RPC to stdin and reads replies from stdout. Logs go to stderr. `DATABASE_URL` selects the Postgres source and memory log. When `ROWTRUTH_REQUIRE_CREDENTIALS=1`, the process reads `ROWTRUTH_USER` and `ROWTRUTH_PASSWORD` from the environment.
+
+Streamable HTTP is also available on localhost:
+
+```bash
+npm run mcp:http
+```
+
+That binds `http://127.0.0.1:8788/mcp`. Each POST is one JSON-RPC request. Send `MCP-Protocol-Version`, `Mcp-Method`, and, for `tools/call`, `Mcp-Name`.
+
+Older hosts that still send `initialize` can launch the stdio server. Modern hosts should send `server/discover` or call tools with `_meta`.
+
 The host app supplies tenant or user scope. Rowtruth does not add login, OAuth, MFA, or SSO.
+
+## Secure the library and HTTP API
+
+Except for the web demo, a host can require the same database user and password the app already uses to connect. This is not a separate login product. When the option is on, a library call or `/v1` request without those credentials fails.
+
+```ts
+const credentials = { user: "ubuntu", password: "ubuntu" };
+const rowtruth = new Rowtruth({
+  pool,
+  connectionString,
+  requireDatabaseCredentials: true,
+  databaseCredentials: credentials,
+});
+
+await rowtruth.withCredentials(credentials, () =>
+  rowtruth.saveFact("Customer acme is on the monthly plan", {
+    table: "subscriptions",
+    rowId: "1",
+  }),
+);
+```
+
+Mount the HTTP API with the same option. Send the credentials as HTTP Basic auth:
+
+```ts
+handleMemoryApi(req, res, rowtruth, {
+  requireDatabaseCredentials: true,
+  databaseCredentials: credentials,
+});
+```
+
+`Authorization: Basic` must decode to that database user and password. A missing or wrong header returns 401. The web demo leaves this option off so local browser use stays unauthenticated.
+
+## Python, Go, and Java clients
+
+Node can import the library. Java, Go, and Python call the `/v1` HTTP API. The Node host still owns adapters, `migrate`, `declareTable`, and `startWatching`. Start a server that mounts `handleMemoryApi`, then point a client at that base URL.
+
+Python (`clients/python/rowtruth_client.py`):
+
+```python
+from rowtruth_client import RowtruthClient
+
+client = RowtruthClient("http://127.0.0.1:8787")
+# client = RowtruthClient("http://127.0.0.1:8787", user="ubuntu", password="ubuntu")
+saved = client.save_fact("Customer acme is on the monthly plan", {"table": "subscriptions", "rowId": "1"})
+lookup = client.lookup_facts({"table": "subscriptions", "rowId": "1"})
+```
+
+Go (`clients/go`):
+
+```go
+client := rowtruth.New("http://127.0.0.1:8787", "", "")
+// client := rowtruth.New("http://127.0.0.1:8787", "ubuntu", "ubuntu")
+saved, err := client.SaveFact("Customer acme is on the monthly plan", map[string]any{
+    "table": "subscriptions", "rowId": "1",
+})
+```
+
+Java (`clients/java/RowtruthClient.java`):
+
+```java
+RowtruthClient client = new RowtruthClient("http://127.0.0.1:8787");
+// RowtruthClient client = new RowtruthClient("http://127.0.0.1:8787", "ubuntu", "ubuntu");
+String saved = client.saveFact(
+    "Customer acme is on the monthly plan",
+    "{\"table\":\"subscriptions\",\"rowId\":\"1\"}"
+);
+```
+
+Each client covers `saveFact`, `saveFacts`, `lookupFacts`, `explainRetirement`, `checkFreshness`, and `writeRecord`. Pass the database user and password when the host turned credential checks on.
+
+## Bounded process memory
+
+Facts must not accumulate forever in RAM. Prefer a durable Postgres memory log and live reads.
+
+When an agent uses Rowtruth:
+
+1. Pass `memoryPool` so facts, links, and retirements live in Postgres.
+2. Treat RAM as a working set, not the system of record.
+3. Call `lookupFacts` or `checkFreshness` before answering. Those calls hydrate the needed facts from Postgres and live-read the source row.
+4. Do not keep a private copy of every historical fact in the agent process.
+
+RAM keeps facts that are frequent or recent. Each fact tracks `useCount` and `lastUsedAt`. Save, lookup, freshness, and explain count as a use. The score is:
+
+```
+score = useCount + 1 / (1 + minutes since last use)
+```
+
+When a cap is exceeded, Rowtruth drops the lowest scores first. A fact used many times stays even after it goes idle. A fact used just now gets a recency boost of about 1. Ties drop the older last use, then the older created time. Retirement records and last live reads still drop oldest first.
+
+After a lookup or freshness check, Rowtruth predicts the next fact: among active facts in RAM that were not just used, it picks the highest score. It hydrates that fact from Postgres when a memory pool is set, and live-reads the linked rows so the working set is warm. Preload is a hint. The next `lookupFacts` or `checkFreshness` still live-reads the source row before it answers. The guess can be wrong. It does not read conversation text. Use counts live in process memory and reset on restart. On startup the durable working set still loads the newest facts; after the process runs, eviction follows the score.
+
+Default limits, applied after each persist:
+
+| What stays in process | Default cap |
+|---|---|
+| Active facts | 256 |
+| Retired facts | 64 |
+| Retirement records | 64 |
+| Last live reads | 32 |
+
+```ts
+const rowtruth = new Rowtruth({
+  pool,
+  connectionString,
+  memoryPool: pool,
+  memoryLimits: { maxActiveFacts: 256, maxRetiredFacts: 64 },
+});
+```
+
+Without `memoryPool`, retired facts and last reads are still capped, but an evicted active fact cannot be reloaded. Use the durable store if the agent writes more facts than the cap. Source rows stay in their home database. The live read remains the answer backstop.
 
 When a fact retires, Rowtruth can call `onRetirement` or POST a narrow notice with the fact id, row, reason, and time.
 

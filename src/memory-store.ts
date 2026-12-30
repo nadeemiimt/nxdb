@@ -1,4 +1,10 @@
 import { randomUUID } from "node:crypto";
+import {
+  emptyUsage,
+  factScore,
+  type FactUsage,
+} from "./fact-usage.js";
+import { resolveMemoryLimits, type MemoryLimits } from "./memory-limits.js";
 import { qualifyRecord } from "./record-ref.js";
 import type {
   LastLiveRead,
@@ -29,6 +35,7 @@ export type MemoryStoreState = {
 export type MemoryStoreOptions = {
   defaultSource?: string;
   scope?: MemoryScope;
+  limits?: Partial<MemoryLimits>;
 };
 
 /**
@@ -44,10 +51,13 @@ export class MemoryStore {
   readonly lastReads: LastLiveRead[] = [];
   defaultSource: string;
   scope: MemoryScope;
+  limits: MemoryLimits;
+  private readonly usage = new Map<string, FactUsage>();
 
   constructor(options: MemoryStoreOptions = {}) {
     this.defaultSource = options.defaultSource?.trim() || "default";
     this.scope = { ...(options.scope ?? {}) };
+    this.limits = resolveMemoryLimits(options.limits);
   }
 
   setScope(scope: MemoryScope): void {
@@ -105,12 +115,43 @@ export class MemoryStore {
       };
       this.facts.push(fact);
       memory.facts.push(fact);
+      this.touchFact(fact.id);
       for (const link of input.links) {
         this.declareQualifiedLink(memory.id, link, fact.id);
       }
     }
 
     return memory;
+  }
+
+  /** Record a use. Lookup, freshness, save, and explain all call this. */
+  touchFact(id: string): void {
+    const current = this.usageOf(id);
+    this.usage.set(id, {
+      useCount: current.useCount + 1,
+      lastUsedAt: new Date(),
+    });
+  }
+
+  touchFacts(ids: Iterable<string>): void {
+    for (const id of ids) {
+      this.touchFact(id);
+    }
+  }
+
+  usageOf(id: string): FactUsage {
+    const existing = this.usage.get(id);
+    if (existing) {
+      return { useCount: existing.useCount, lastUsedAt: new Date(existing.lastUsedAt) };
+    }
+    const fact = this.facts.find((entry) => entry.id === id);
+    const created = emptyUsage(fact?.createdAt ?? new Date(0));
+    this.usage.set(id, created);
+    return { useCount: created.useCount, lastUsedAt: new Date(created.lastUsedAt) };
+  }
+
+  scoreOf(id: string, now = Date.now()): number {
+    return factScore(this.usageOf(id), now);
   }
 
   declareLink(
@@ -144,9 +185,11 @@ export class MemoryStore {
     );
     if (index >= 0) {
       this.lastReads[index] = read;
+      this.trimLastReads();
       return;
     }
     this.lastReads.push(read);
+    this.trimLastReads();
   }
 
   getMemory(id: string): Memory | undefined {
@@ -258,18 +301,90 @@ export class MemoryStore {
 
   restore(state: MemoryStoreState): void {
     this.reset();
+    this.merge(state);
+  }
+
+  /** Add or replace records from the durable log without wiping the working set. */
+  merge(state: MemoryStoreState): void {
     for (const memory of state.memories) {
-      this.memories.push(cloneMemory(memory));
+      const index = this.memories.findIndex((entry) => entry.id === memory.id);
+      if (index >= 0) {
+        this.memories[index] = cloneMemory(memory);
+      } else {
+        this.memories.push(cloneMemory(memory));
+      }
     }
     for (const fact of state.facts) {
-      this.facts.push(cloneFact(fact));
+      const index = this.facts.findIndex((entry) => entry.id === fact.id);
+      if (index >= 0) {
+        this.facts[index] = cloneFact(fact);
+      } else {
+        this.facts.push(cloneFact(fact));
+      }
+      if (!this.usage.has(fact.id)) {
+        this.usage.set(fact.id, emptyUsage(fact.createdAt));
+      }
     }
     for (const memory of this.memories) {
       memory.facts = this.facts.filter((fact) => fact.memoryId === memory.id);
     }
-    this.links.push(...state.links.map((link) => ({ ...link })));
-    this.retirements.push(...state.retirements.map(cloneRetirement));
-    this.lastReads.push(...state.lastReads.map(cloneLastRead));
+    for (const link of state.links) {
+      const exists = this.links.some(
+        (entry) =>
+          entry.factId === link.factId &&
+          entry.source === link.source &&
+          entry.table === link.table &&
+          entry.rowId === link.rowId,
+      );
+      if (!exists) {
+        this.links.push({ ...link });
+      }
+    }
+    for (const retirement of state.retirements) {
+      const exists = this.retirements.some(
+        (entry) =>
+          entry.factId === retirement.factId &&
+          entry.memoryId === retirement.memoryId &&
+          entry.retiredAt.getTime() === new Date(retirement.retiredAt).getTime() &&
+          entry.reason === retirement.reason,
+      );
+      if (!exists) {
+        this.retirements.push(cloneRetirement(retirement));
+      }
+    }
+    for (const read of state.lastReads) {
+      this.recordLiveRead(cloneLastRead(read));
+    }
+  }
+
+  /**
+   * Keep frequent and recent facts in RAM. Drop the rest under the caps.
+   * Retirements and last reads still drop oldest first.
+   * Callers that configured a durable log must persist before eviction.
+   */
+  evict(): void {
+    this.trimLastReads();
+    this.trimRetirements();
+    this.trimFacts("retired", this.limits.maxRetiredFacts);
+    this.trimFacts("active", this.limits.maxActiveFacts);
+    this.dropOrphanMemories();
+    this.dropOrphanUsage();
+  }
+
+  workingSetSize(): {
+    facts: number;
+    activeFacts: number;
+    retiredFacts: number;
+    retirements: number;
+    lastReads: number;
+  } {
+    return {
+      facts: this.facts.length,
+      activeFacts: this.facts.filter((fact) => fact.status === "active").length,
+      retiredFacts: this.facts.filter((fact) => fact.status === "retired").length,
+      retirements: this.retirements.length,
+      lastReads: this.lastReads.length,
+    };
   }
 
   reset(): void {
@@ -278,6 +393,7 @@ export class MemoryStore {
     this.links.length = 0;
     this.retirements.length = 0;
     this.lastReads.length = 0;
+    this.usage.clear();
   }
 
   scopedFacts(): MemoryFact[] {
@@ -350,6 +466,85 @@ export class MemoryStore {
       }
       return true;
     });
+  }
+
+  private trimLastReads(): void {
+    if (this.lastReads.length <= this.limits.maxLastReads) {
+      return;
+    }
+    this.lastReads.sort(
+      (left, right) => left.readAt.getTime() - right.readAt.getTime(),
+    );
+    this.lastReads.splice(0, this.lastReads.length - this.limits.maxLastReads);
+  }
+
+  private trimRetirements(): void {
+    if (this.retirements.length <= this.limits.maxRetirements) {
+      return;
+    }
+    this.retirements.sort(
+      (left, right) => left.retiredAt.getTime() - right.retiredAt.getTime(),
+    );
+    this.retirements.splice(
+      0,
+      this.retirements.length - this.limits.maxRetirements,
+    );
+  }
+
+  private trimFacts(status: MemoryFact["status"], cap: number): void {
+    const now = Date.now();
+    const matching = this.facts
+      .filter((fact) => fact.status === status)
+      .sort((left, right) => {
+        const scoreDiff = this.scoreOf(left.id, now) - this.scoreOf(right.id, now);
+        if (scoreDiff !== 0) {
+          return scoreDiff;
+        }
+        const recency =
+          this.usageOf(left.id).lastUsedAt.getTime() -
+          this.usageOf(right.id).lastUsedAt.getTime();
+        if (recency !== 0) {
+          return recency;
+        }
+        return left.createdAt.getTime() - right.createdAt.getTime();
+      });
+    if (matching.length <= cap) {
+      return;
+    }
+    const drop = new Set(matching.slice(0, matching.length - cap).map((fact) => fact.id));
+    for (let index = this.facts.length - 1; index >= 0; index -= 1) {
+      const fact = this.facts[index];
+      if (fact && drop.has(fact.id)) {
+        this.facts.splice(index, 1);
+      }
+    }
+    for (let index = this.links.length - 1; index >= 0; index -= 1) {
+      const link = this.links[index];
+      if (link && drop.has(link.factId)) {
+        this.links.splice(index, 1);
+      }
+    }
+  }
+
+  private dropOrphanUsage(): void {
+    const live = new Set(this.facts.map((fact) => fact.id));
+    for (const id of this.usage.keys()) {
+      if (!live.has(id)) {
+        this.usage.delete(id);
+      }
+    }
+  }
+
+  private dropOrphanMemories(): void {
+    const liveMemoryIds = new Set(this.facts.map((fact) => fact.memoryId));
+    for (let index = this.memories.length - 1; index >= 0; index -= 1) {
+      const memory = this.memories[index];
+      if (memory && !liveMemoryIds.has(memory.id)) {
+        this.memories.splice(index, 1);
+      } else if (memory) {
+        memory.facts = this.facts.filter((fact) => fact.memoryId === memory.id);
+      }
+    }
   }
 
   private inScope(entry: { tenantId?: string; userId?: string }): boolean {

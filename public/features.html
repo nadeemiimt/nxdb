@@ -10,14 +10,19 @@
   <body>
     <header class="top">
       <p class="eyebrow">Rowtruth features</p>
-      <h1>Thirteen features, in plain language.</h1>
+      <h1>Every feature on this branch, in plain language.</h1>
       <p class="lede">
         Rowtruth keeps an agent’s memory true to the database row it came from.
-        This page explains each feature that landed: what it does, why it
-        exists, how an app or agent uses it, and what it does not do.
+        This page explains the original memory rules, the thirteen layer
+        features, and the later work on this branch: language clients,
+        optional database-credential security, RAM caps, frequent and recent
+        use, preload prediction, and MCP. Each note says what the feature
+        does, why it exists, how an app or agent uses it, and what it does
+        not do.
         <a href="/">Back to the demo</a>
       </p>
       <nav class="feature-nav" aria-label="Feature list">
+        <a href="#memory-rules">Memory rules</a>
         <a href="#durable-memory">1. Durable memory</a>
         <a href="#source-on-links">2. Source on every link</a>
         <a href="#several-sources">3. Several sources</a>
@@ -31,10 +36,46 @@
         <a href="#retirement-notice">11. Retirement notice</a>
         <a href="#tenant-scope">12. Tenant scope</a>
         <a href="#supabase-source">13. Supabase source</a>
+        <a href="#language-clients">14. Language clients</a>
+        <a href="#credential-security">15. Credential security</a>
+        <a href="#ram-caps">16. RAM caps</a>
+        <a href="#frequent-recent">17. Frequent and recent use</a>
+        <a href="#preload">18. Preload prediction</a>
+        <a href="#mcp">19. MCP</a>
+        <a href="#flows">Flow diagrams</a>
       </nav>
     </header>
 
     <main>
+      <section class="panel feature" id="memory-rules" aria-labelledby="memory-rules-heading">
+        <h2 id="memory-rules-heading">Original memory rules</h2>
+        <h3>What they do</h3>
+        <p>
+          The app declares which source rows a fact depends on. When a linked
+          row changes, Rowtruth retires the facts tied to that source row and
+          records why. Before an answer, lookup, or freshness check, it reads
+          the live row. A retired fact is never treated as current.
+        </p>
+        <h3>Why they exist</h3>
+        <p>
+          A plan can change in the database even though nobody mentioned the
+          upgrade in a conversation. Memory that ignores that change will
+          answer with a stale plan.
+        </p>
+        <h3>How an app or agent uses them</h3>
+        <p>
+          Save a fact with the source, table, and row id. Call lookup or
+          freshness before answering. Use the live row. If the fact retired,
+          read the reason.
+        </p>
+        <h3>What they do not do</h3>
+        <p>
+          They do not guess links. They do not copy source rows into a second
+          store. They do not treat a quiet change feed as proof that the row
+          is unchanged.
+        </p>
+      </section>
+
       <section class="panel feature" id="durable-memory" aria-labelledby="durable-memory-heading">
         <h2 id="durable-memory-heading">1. Durable memory store and retirement log</h2>
         <h3>What it does</h3>
@@ -409,6 +450,222 @@
           no live Supabase project, so Realtime against a hosted project was
           not exercised here.
         </p>
+      </section>
+
+      <section class="panel feature" id="language-clients" aria-labelledby="language-clients-heading">
+        <h2 id="language-clients-heading">14. Java, Go, and Python clients</h2>
+        <h3>What it does</h3>
+        <p>
+          Java, Go, and Python can call the same six agent operations over
+          HTTP: save a fact, save several facts, look up live facts, explain a
+          retirement, check freshness, and write a row.
+        </p>
+        <h3>Why it exists</h3>
+        <p>
+          Some agents cannot import the Node library. They still need the
+          same memory calls, with the live read on lookup and freshness.
+        </p>
+        <h3>How an app or agent uses it</h3>
+        <p>
+          Start a Node host that mounts the <code>/v1</code> API. Point
+          <code>clients/python</code>, <code>clients/go</code>, or
+          <code>clients/java</code> at that base URL. Pass the database user
+          and password when the host turned credential checks on.
+        </p>
+        <h3>What it does not do</h3>
+        <p>
+          The clients do not open adapters, migrate tables, or watch change
+          feeds. The Node host still owns that work. They do not generate a
+          REST API over source tables.
+        </p>
+      </section>
+
+      <section class="panel feature" id="credential-security" aria-labelledby="credential-security-heading">
+        <h2 id="credential-security-heading">15. Optional database-credential security</h2>
+        <h3>What it does</h3>
+        <p>
+          Except for the web demo, a host can require the same database user
+          and password the app already uses to connect. When that option is
+          on, a library call or <code>/v1</code> request without those
+          credentials fails.
+        </p>
+        <h3>Why it exists</h3>
+        <p>
+          The HTTP API and library calls can change memory and write rows.
+          Reusing the database credentials the app already has keeps that
+          gate without adding a second login product.
+        </p>
+        <h3>How an app or agent uses it</h3>
+        <p>
+          Set <code>requireDatabaseCredentials</code> and pass
+          <code>databaseCredentials</code>. Library callers use
+          <code>withCredentials</code>. HTTP callers send HTTP Basic auth.
+          The MCP server reads <code>ROWTRUTH_USER</code> and
+          <code>ROWTRUTH_PASSWORD</code> when
+          <code>ROWTRUTH_REQUIRE_CREDENTIALS=1</code>.
+        </p>
+        <h3>What it does not do</h3>
+        <p>
+          It does not add OAuth, MFA, or SSO. It does not issue tokens. The
+          web demo leaves this option off so local browser use stays
+          unauthenticated.
+        </p>
+      </section>
+
+      <section class="panel feature" id="ram-caps" aria-labelledby="ram-caps-heading">
+        <h2 id="ram-caps-heading">16. RAM caps</h2>
+        <h3>What it does</h3>
+        <p>
+          Process memory is bounded. Default caps are 256 active facts, 64
+          retired facts, 64 retirement records, and 32 last live reads. The
+          durable Postgres log remains the long-term store when a memory pool
+          is set.
+        </p>
+        <h3>Why it exists</h3>
+        <p>
+          An agent that saves facts all day would otherwise keep every fact
+          in RAM. Source rows are not the thing being capped. They stay in
+          the customer database.
+        </p>
+        <h3>How an app or agent uses it</h3>
+        <p>
+          Pass <code>memoryPool</code> and, if needed,
+          <code>memoryLimits</code>. Save facts as usual. Lookup hydrates the
+          facts it needs and live-reads the source row.
+        </p>
+        <h3>What it does not do</h3>
+        <p>
+          Without a durable log, an evicted active fact cannot be reloaded.
+          Caps do not delete source rows. The live read remains the answer
+          backstop.
+        </p>
+      </section>
+
+      <section class="panel feature" id="frequent-recent" aria-labelledby="frequent-recent-heading">
+        <h2 id="frequent-recent-heading">17. Frequent and recent use</h2>
+        <h3>What it does</h3>
+        <p>
+          RAM keeps facts that are used often or used just now. Each fact
+          tracks a use count and a last-used time. Save, lookup, freshness,
+          and explain count as a use. The score is use count plus a recency
+          boost: <code>useCount + 1 / (1 + minutes since last use)</code>.
+          When a cap is exceeded, the lowest scores leave first.
+        </p>
+        <h3>Why it exists</h3>
+        <p>
+          Dropping the oldest created fact would throw away a fact the agent
+          still uses every few minutes. Keeping every fact would break the
+          RAM caps.
+        </p>
+        <h3>How an app or agent uses it</h3>
+        <p>
+          Use the agent calls as usual. Facts you look up stay warmer than
+          facts you never touch. Ties drop the older last use, then the older
+          created time.
+        </p>
+        <h3>What it does not do</h3>
+        <p>
+          Use counts live in process memory and reset on restart. On startup
+          the durable working set still loads the newest facts. After the
+          process runs, eviction follows the score.
+        </p>
+      </section>
+
+      <section class="panel feature" id="preload" aria-labelledby="preload-heading">
+        <h2 id="preload-heading">18. Preload prediction</h2>
+        <h3>What it does</h3>
+        <p>
+          After a lookup or freshness check, Rowtruth guesses which fact will
+          be used next. Among active facts in RAM that were not just
+          returned, it picks the highest score. It hydrates that fact from
+          Postgres when a memory pool is set, and live-reads the linked rows
+          so the working set is warm.
+        </p>
+        <h3>Why it exists</h3>
+        <p>
+          The next question often returns to a fact the agent already uses.
+          Loading that fact early avoids a cold hydrate on the next call.
+        </p>
+        <h3>How an app or agent uses it</h3>
+        <p>
+          Call lookup or freshness as usual. Preload runs after those calls.
+          The next answer still live-reads the source row. Preload does not
+          increment the use count, so a guess cannot lock itself in.
+        </p>
+        <h3>What it does not do</h3>
+        <p>
+          It does not read conversation text. It can be wrong. A wrong guess
+          only warms RAM. Facts that already left RAM are not candidates
+          until a lookup hydrates them. Preload is not an answer.
+        </p>
+      </section>
+
+      <section class="panel feature" id="mcp" aria-labelledby="mcp-heading">
+        <h2 id="mcp-heading">19. MCP server</h2>
+        <h3>What it does</h3>
+        <p>
+          An agent host can launch Rowtruth as an MCP server. The server
+          follows MCP protocol <code>2026-07-28</code>. The six agent
+          operations are tools: <code>saveFact</code>, <code>saveFacts</code>,
+          <code>lookupFacts</code>, <code>explainRetirement</code>,
+          <code>checkFreshness</code>, and <code>writeRecord</code>.
+        </p>
+        <h3>Why it exists</h3>
+        <p>
+          Agent hosts already know how to launch an MCP tool server. They
+          should be able to save a fact and live-read a row without a custom
+          client.
+        </p>
+        <h3>How an app or agent uses it</h3>
+        <p>
+          Run <code>npm run mcp</code> for stdio. The host writes
+          newline-delimited JSON-RPC to stdin and reads replies from stdout.
+          Run <code>npm run mcp:http</code> for Streamable HTTP on
+          <code>http://127.0.0.1:8788/mcp</code>. Modern requests carry
+          protocol version and client capabilities in <code>_meta</code>.
+          Older stdio hosts can still send <code>initialize</code>.
+        </p>
+        <h3>What it does not do</h3>
+        <p>
+          It does not skip the live read. Lookup and freshness tools still
+          read the source row. It does not add login. Streamable HTTP on this
+          branch speaks the current protocol, not a legacy session.
+        </p>
+      </section>
+
+      <section class="panel feature" id="flows" aria-labelledby="flows-heading">
+        <h2 id="flows-heading">Flow diagrams</h2>
+        <h3>Save and retire</h3>
+        <ol class="flow">
+          <li>The agent saves a fact and names the source rows.</li>
+          <li>Rowtruth snapshots the live rows and stores the fact and links.</li>
+          <li>A linked source row changes.</li>
+          <li>Rowtruth retires only the facts tied to that source row.</li>
+          <li>The retirement keeps a reason and time. Facts tied to other rows stay active.</li>
+        </ol>
+        <h3>Live read before an answer</h3>
+        <ol class="flow">
+          <li>The agent is about to answer.</li>
+          <li>Rowtruth catches up on the change feed and hydrates the linked facts.</li>
+          <li>It reads the live source row.</li>
+          <li>If the snapshot no longer matches, the fact retires with a reason.</li>
+          <li>The answer uses the live row.</li>
+        </ol>
+        <h3>Memory eviction and preload</h3>
+        <ol class="flow">
+          <li>Save, lookup, freshness, or explain counts as a use.</li>
+          <li>Each fact gets a score from use count and minutes idle.</li>
+          <li>After persist, facts over the RAM cap with the lowest scores leave.</li>
+          <li>Rowtruth predicts the highest-scoring unused fact still in RAM.</li>
+          <li>It hydrates that fact and live-reads its rows. The next lookup still live-reads before answering.</li>
+        </ol>
+        <h3>Agent calling MCP</h3>
+        <ol class="flow">
+          <li>The agent host launches <code>npm run mcp</code>.</li>
+          <li>The host writes JSON-RPC on stdin, including <code>tools/list</code> or <code>tools/call</code>.</li>
+          <li>Rowtruth runs the same agent operation and live-read rules.</li>
+          <li>The JSON-RPC result comes back on stdout.</li>
+        </ol>
       </section>
     </main>
 

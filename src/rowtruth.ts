@@ -1,8 +1,18 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import type pg from "pg";
 import { PostgresAdapter } from "./adapters/postgres.js";
 import type { DatabaseAdapter } from "./adapters/types.js";
+import {
+  credentialsMatch,
+  type DatabaseCredentials,
+} from "./credentials.js";
 import { PostgresMemoryLog } from "./durable-store.js";
+import {
+  predictNextFact,
+  type FactPrediction,
+} from "./fact-usage.js";
 import { MemoryStore, type FactInput } from "./memory-store.js";
+import type { MemoryLimits } from "./memory-limits.js";
 import { qualifyRecord } from "./record-ref.js";
 import {
   liveChangeReason,
@@ -52,7 +62,17 @@ export type RowtruthOptions = {
   scope?: MemoryScope;
   onRetirement?: (notice: RetirementNotice) => void | Promise<void>;
   retirementWebhookUrl?: string;
+  /**
+   * When true, agent operations fail unless the caller presents the same
+   * database user and password the app already uses. Not a login product.
+   */
+  requireDatabaseCredentials?: boolean;
+  databaseCredentials?: DatabaseCredentials;
+  /** Caps for facts, retirements, and last reads kept in process memory. */
+  memoryLimits?: Partial<MemoryLimits>;
 };
+
+const credentialAccess = new AsyncLocalStorage<DatabaseCredentials>();
 
 /**
  * Watches declared source records, retires dependent memories when those
@@ -74,6 +94,9 @@ export class Rowtruth {
   private persistChain: Promise<void> = Promise.resolve();
   private watching = false;
   private loaded = false;
+  private readonly requireDatabaseCredentials: boolean;
+  private readonly databaseCredentials?: DatabaseCredentials;
+  private lastPrediction: FactPrediction | null = null;
 
   constructor(options: RowtruthOptions) {
     this.sources = resolveSources(options);
@@ -88,10 +111,21 @@ export class Rowtruth {
       new MemoryStore({
         defaultSource: this.defaultSource,
         scope: options.scope,
+        limits: options.memoryLimits,
       });
     this.store.defaultSource = this.defaultSource;
+    if (options.memoryLimits) {
+      this.store.limits = this.store.limits;
+    }
     if (options.scope) {
       this.store.setScope(options.scope);
+    }
+    this.requireDatabaseCredentials = options.requireDatabaseCredentials === true;
+    this.databaseCredentials = options.databaseCredentials;
+    if (this.requireDatabaseCredentials && !this.databaseCredentials?.user) {
+      throw new Error(
+        "requireDatabaseCredentials needs databaseCredentials with the database user and password",
+      );
     }
     this.memoryLog =
       options.memoryLog ??
@@ -111,9 +145,67 @@ export class Rowtruth {
     }
     if (this.memoryLog) {
       await this.memoryLog.migrate();
-      await this.memoryLog.load(this.store);
+      await this.memoryLog.loadWorkingSet(this.store);
       this.loaded = true;
     }
+  }
+
+  /**
+   * Run agent operations with the database credentials. Required when
+   * requireDatabaseCredentials is on.
+   */
+  async withCredentials<T>(
+    credentials: DatabaseCredentials,
+    fn: () => Promise<T> | T,
+  ): Promise<T> {
+    this.assertCredentialMatch(credentials);
+    return credentialAccess.run(credentials, fn);
+  }
+
+  workingSetSize() {
+    return this.store.workingSetSize();
+  }
+
+  /** Last preload guess, if any. Preload is a hint, not an answer. */
+  predictedFact(): FactPrediction | null {
+    return this.lastPrediction
+      ? {
+          ...this.lastPrediction,
+          lastUsedAt: new Date(this.lastPrediction.lastUsedAt),
+        }
+      : null;
+  }
+
+  /**
+   * Guess which fact will be used next and load it into RAM.
+   * Live-reads the linked rows so the working set is warm. Does not answer.
+   * The next lookup or freshness check still live-reads before returning.
+   */
+  async preloadPredictedFact(
+    excludeFactIds: Iterable<string> = [],
+  ): Promise<FactPrediction | null> {
+    this.assertAccess();
+    const prediction = predictNextFact(
+      this.store.scopedFacts(),
+      (id) => this.store.usageOf(id),
+      new Set(excludeFactIds),
+    );
+    if (!prediction) {
+      this.lastPrediction = null;
+      return null;
+    }
+    if (this.memoryLog) {
+      await this.memoryLog.hydrateFact(this.store, prediction.factId);
+    }
+    const fact = this.store.getFact(prediction.factId);
+    if (fact) {
+      for (const link of fact.links) {
+        await this.liveRead(link.table, link.rowId, link.source);
+      }
+    }
+    this.lastPrediction = prediction;
+    this.store.evict();
+    return prediction;
   }
 
   async declareTable(table: string, source?: string): Promise<void> {
@@ -229,6 +321,7 @@ export class Rowtruth {
   async saveFacts(
     facts: Array<{ text: string; records: RecordRef | RecordRef[] }>,
   ): Promise<Memory> {
+    this.assertAccess();
     await this.catchUp();
     const inputs: FactInput[] = [];
     for (const fact of facts) {
@@ -246,8 +339,9 @@ export class Rowtruth {
    * with the reason they were retired. Always includes the live row.
    */
   async lookupFacts(records: RecordRef | RecordRef[]): Promise<FactLookup> {
-    const freshness = await this.checkFreshness(records);
-    return {
+    this.assertAccess();
+    const freshness = await this.checkFreshness(records, { preload: false });
+    const lookup: FactLookup = {
       records: freshness.records.map((record) => ({
         source: record.source,
         table: record.table,
@@ -260,12 +354,22 @@ export class Rowtruth {
       retiredFacts: freshness.retiredFacts,
       readAt: freshness.records[0]?.readAt ?? new Date(),
     };
+    await this.preloadPredictedFact([
+      ...lookup.liveFacts.map((fact) => fact.id),
+      ...lookup.retiredFacts.map((fact) => fact.id),
+    ]);
+    return lookup;
   }
 
   /** Why an old fact or memory was retired. */
-  explainRetirement(id: string): RetirementExplanation {
+  async explainRetirement(id: string): Promise<RetirementExplanation> {
+    this.assertAccess();
+    if (this.memoryLog) {
+      await this.memoryLog.hydrateFact(this.store, id);
+    }
     const fact = this.store.getFact(id);
     if (fact) {
+      this.store.touchFact(fact.id);
       return explainFact(fact, this.store.retirements);
     }
     const memory = this.store.getMemory(id);
@@ -277,6 +381,7 @@ export class Rowtruth {
     if (!retiredFact) {
       throw new Error(`Memory ${id} has no facts`);
     }
+    this.store.touchFact(retiredFact.id);
     return explainFact(retiredFact, this.store.retirements);
   }
 
@@ -286,9 +391,21 @@ export class Rowtruth {
    */
   async checkFreshness(
     records: RecordRef | RecordRef[],
+    options: { preload?: boolean } = {},
   ): Promise<FreshnessCheck> {
+    this.assertAccess();
     await this.catchUp();
     const refs = this.normalizeRecords(records);
+    if (this.memoryLog) {
+      for (const ref of refs) {
+        await this.memoryLog.hydrateLinked(
+          this.store,
+          ref.table,
+          ref.rowId,
+          ref.source,
+        );
+      }
+    }
     const checked: FreshnessRecord[] = [];
     const liveFacts: MemoryFact[] = [];
     const retiredFacts: MemoryFact[] = [];
@@ -346,13 +463,24 @@ export class Rowtruth {
       }
     }
 
+    this.store.touchFacts([
+      ...liveFacts.map((fact) => fact.id),
+      ...retiredFacts.map((fact) => fact.id),
+    ]);
     await this.persist();
-    return {
+    const result: FreshnessCheck = {
       changed: checked.some((record) => record.changed),
       records: checked,
       liveFacts,
       retiredFacts,
     };
+    if (options.preload !== false) {
+      await this.preloadPredictedFact([
+        ...liveFacts.map((fact) => fact.id),
+        ...retiredFacts.map((fact) => fact.id),
+      ]);
+    }
+    return result;
   }
 
   /**
@@ -365,6 +493,7 @@ export class Rowtruth {
     patch: RecordPatch,
     source?: string,
   ): Promise<WriteReceipt> {
+    this.assertAccess();
     const adapter = this.requireAdapter(source);
     this.requireDeclared(adapter, table);
     const before = await adapter.readRecord(table, rowId);
@@ -421,6 +550,7 @@ export class Rowtruth {
     customerId: string,
     options: { catchUp?: boolean; source?: string } = {},
   ): Promise<AgentContext> {
+    this.assertAccess();
     if (options.catchUp !== false) {
       await this.catchUp();
     }
@@ -483,6 +613,7 @@ export class Rowtruth {
   }
 
   operatorView(): OperatorView {
+    this.assertAccess();
     return {
       facts: this.store.scopedFacts(),
       links: this.store.scopedLinks(),
@@ -500,6 +631,7 @@ export class Rowtruth {
 
   async persist(): Promise<void> {
     if (!this.memoryLog) {
+      this.store.evict();
       return;
     }
     this.persistChain = this.persistChain.then(async () => {
@@ -508,8 +640,31 @@ export class Rowtruth {
         this.loaded = true;
       }
       await this.memoryLog?.save(this.store);
+      this.store.evict();
     });
     await this.persistChain;
+  }
+
+  private assertAccess(): void {
+    if (!this.requireDatabaseCredentials) {
+      return;
+    }
+    const given = credentialAccess.getStore();
+    if (!this.databaseCredentials || !credentialsMatch(this.databaseCredentials, given)) {
+      throw new Error("Database credentials required.");
+    }
+  }
+
+  private assertCredentialMatch(credentials: DatabaseCredentials): void {
+    if (!this.requireDatabaseCredentials) {
+      return;
+    }
+    if (
+      !this.databaseCredentials ||
+      !credentialsMatch(this.databaseCredentials, credentials)
+    ) {
+      throw new Error("Database credentials required.");
+    }
   }
 
   private async drainOnce(): Promise<Retirement[]> {

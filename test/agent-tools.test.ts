@@ -49,7 +49,7 @@ describe("agent memory tool", () => {
       table: "subscriptions",
       rowId: String(acme.id),
     });
-    const explanation = tool.explainRetirement(memory.facts[0]!.id);
+    const explanation = await tool.explainRetirement(memory.facts[0]!.id);
 
     expect(lookup.liveFacts).toHaveLength(0);
     expect(lookup.retiredFacts).toHaveLength(1);
